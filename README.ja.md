@@ -7,14 +7,15 @@
 
 # kont
 
-F 有界多相を用いた Go 言語のための限定継続と代数的エフェクト。
+`kont` は、Go で限定継続と代数的エフェクトを扱うためのパッケージです。
 
 ## 概要
 
-kont が提供するもの：
-- 継続、制御フロー、エフェクトのための最小限だが完全なインターフェース
-- コンパイル時ディスパッチと脱仮想化のための F 有界多相
-- 明示的な継続フレームの反復評価
+操作は計算に必要な処理を表し、継続はその結果を受け取った後の処理を表します。同じ計算を同期ハンドラで実行することも、呼び出し側で一つずつ操作を処理しながら進めることもできます。
+
+[検索の例](#実用レシピ)では、キャッシュからプライマリノードの名前が `node-7` だとわかりますが、アドレスは見つかりません。[サスペンション](agents/drive-effects.md)は、応答待ちのアドレス検索とその継続を保持します。アドレスが届くと、呼び出し側は最初の検索を繰り返さずに計算を再開できます。
+
+`Cont` は継続を Go の関数で表します。`Expr` は継続を明示的なフレームで表し、`kont` がそれらを反復的に評価します。どちらも共通の F 有界インターフェース `Op` と `Handler` を使います。
 
 ### 理論的基盤
 
@@ -48,47 +49,52 @@ Go 1.27+ が必要です。
 | `Handler[H Handler[H, R], R]` | F 有界エフェクトハンドラインターフェース                 |
 | `Either[E, A]`                | エラー処理のための直和型                          |
 | `Affine[R, A]`                | 一回限りの継続                               |
+| `Suspension[A]`               | 保留中の操作とその一回限りの継続             |
 | `Erased`                      | フレームチェーンの型消去された値を示す `any` の型エイリアス     |
 | `Reify`/`Reflect`             | ブリッジ：Cont ↔ Expr（Filinski 1994）       |
 | `StepIndex`                   | ステップ添字解釈のための有限近似レベル                   |
 
 ## 基本的な使い方
 
-`kont` を初めて使う場合は、まず `Return`/`Bind`/`Run` で合成の流れをつかみ、次に標準エフェクトランナー（`State`、`Reader`、`Writer`、`Error`）へ進み、最後にアロケーション感度の高いホットパスや外部駆動ランタイム向けに `Expr`/`Step` API を使うのがおすすめです。
+各 Go コード例は、それぞれ独立した関数の本体です。`fmt` と `code.hybscloud.com/kont` をインポートしてください。
+
+`Run` は `Cont[A, A]` に恒等継続を渡します。エフェクトのない `Expr[A]` には `RunPure` を使います。エフェクトを同期的に処理するときは標準ランナー、`Handle`、`HandleExpr` のいずれかを使います。応答が後から届く場合は `Step` または `StepExpr` を使います。
 
 ### Return と Run
 
 ```go
 m := kont.Return[int](42)
-result := kont.Run(m) // 42
+fmt.Println(kont.Run(m)) // 42
 ```
 
 ### Bind（モナド合成）
 
 ```go
 m := kont.Bind(
-    kont.Return[int](21),
-    func(x int) kont.Cont[int, int] {
-        return kont.Return[int](x * 2)
-    },
+	kont.Return[int](21),
+	func(x int) kont.Cont[int, int] {
+		return kont.Return[int](x * 2)
+	},
 )
-result := kont.Run(m) // 42
+fmt.Println(kont.Run(m)) // 42
 ```
 
 ### Shift と Reset
 
+`Shift` は `Reset` までの継続を捕捉します。ここでは `k` が引数を 2 倍にするため、`k(1) + k(10)` は `2 + 20` になります。
+
 ```go
 m := kont.Reset[int](
-    kont.Bind(
-        kont.Shift[int, int](func(k func(int) int) int {
-            return k(1) + k(10)
-        }),
-        func(x int) kont.Cont[int, int] {
-            return kont.Return[int](x * 2)
-        },
-    ),
+	kont.Bind(
+		kont.Shift[int, int](func(k func(int) int) int {
+			return k(1) + k(10)
+		}),
+		func(x int) kont.Cont[int, int] {
+			return kont.Return[int](x * 2)
+		},
+	),
 )
-result := kont.Run(m) // (1*2) + (10*2) = 22
+fmt.Println(kont.Run(m)) // 22
 ```
 
 ## 標準エフェクト
@@ -97,18 +103,21 @@ result := kont.Run(m) // (1*2) + (10*2) = 22
 
 ```go
 comp := kont.GetState(func(s int) kont.Eff[int] {
-    return kont.PutState(s+10, kont.Perform(kont.Get[int]{}))
+	return kont.PutState(s+10, kont.Perform(kont.Get[int]{}))
 })
 result, state := kont.RunState[int, int](0, comp)
+fmt.Println(result, state) // 10 10
 ```
 
 ### Reader（リーダー）
 
 ```go
+type Config struct{ BaseURL string }
+config := Config{BaseURL: "https://example.org"}
 comp := kont.AskReader(func(cfg Config) kont.Eff[string] {
-    return kont.Pure(cfg.BaseURL)
+	return kont.Pure(cfg.BaseURL)
 })
-result := kont.RunReader(config, comp)
+fmt.Println(kont.RunReader(config, comp)) // https://example.org
 ```
 
 ### Writer（ライター）
@@ -116,62 +125,99 @@ result := kont.RunReader(config, comp)
 ```go
 comp := kont.TellWriter("log message", kont.Pure(42))
 result, logs := kont.RunWriter[string, int](comp)
+fmt.Println(result, logs) // 42 [log message]
 ```
 
 ### Error（エラー）
 
 ```go
 comp := kont.CatchError[string, int](
-    kont.ThrowError[string, int]("error"),
-    func(err string) kont.Eff[int] {
-        return kont.Pure(0)
-    },
+	kont.ThrowError[string, int]("error"),
+	func(err string) kont.Eff[int] {
+		return kont.Pure(0)
+	},
 )
 result := kont.RunError[string, int](comp)
+fmt.Println(result.GetRight()) // 0 true
 ```
 
 ## ステッピング
 
-Step と StepExpr は外部ランタイム向けにエフェクトごとの逐次評価を提供します。`StepIndex` は、この境界の有限 prefix
-をステップ添字モデルとして解釈するための明示的な fuel 証拠であり、`Step`、`StepExpr`、アフィンな `Suspension`
-のランタイム挙動は変えません。
+`Step` は `Eff[A]` を、`StepExpr` は `Expr[A]` を、次の操作が要求されるか計算が完了するまで実行します。サスペンションが `nil` なら計算は完了です。最終的な `Resumed` が `nil` の場合は `A` のゼロ値が返るため、ポインタ型やインターフェース型では結果自体が `nil` になることもあります。
 
-最終的な `Resumed` が `nil` の場合、結果型のゼロ値が返ります。ポインタ型やインターフェース型では、`nil` も有効な結果です。`Step` と `StepExpr` は、結果自体が `nil` の場合も、サスペンションが `nil` であることで完了を示します。
+まずプライマリノードの名前を調べ、その名前からアドレスを調べます。応答を待つ間は、リクエストごとに `*Suspension` を保持します。`second` がすでにアドレスを待っていても、`primary` に対する重複した応答は `first` に渡します。
 
 ```go
-result, susp := kont.Step(computation)
-for susp != nil {
-    op := susp.Op()        // 保留中の操作を観察
-    v := execute(op)        // 外部ランタイムが操作を処理
-    result, susp = susp.Resume(v) // 次のサスペンションまで進行
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
 }
-// result は最終値
+lookup := func(key string) kont.Eff[string] {
+	return kont.Perform(Lookup{Key: key})
+}
+resolve := kont.Bind(lookup("primary"), lookup)
+
+_, first := kont.Step(resolve)
+fmt.Println(first.Op().(Lookup).Key) // primary
+_, second := first.Resume("node-7")
+fmt.Println(second.Op().(Lookup).Key) // node-7
+
+_, _, accepted := first.TryResume("node-8")
+fmt.Println(accepted) // false
+address, next := second.Resume("192.0.2.7")
+fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-Expr 版：
+`Op()` で保留中の操作を何度でも確認できます。`Resume`、`TryResume`、`Discard` のいずれかを最初に呼び出すと、サスペンションが消費されます。消費後に `Resume` を呼ぶとパニックが発生し、`TryResume` を呼ぶと `ok == false` になります。
+
+ほかの戻り値を使う前に `ok` を確認します。次の例では、2 回のフラッシュ要求に対して、どちらもエラーなしを表す `nil` を返します。2 回目は応答が届く前に呼び出し側がサスペンションを破棄したため、計算が完了するのは 1 回目だけです。
 
 ```go
-result, susp := kont.StepExpr(exprComputation)
+type Flush struct{ kont.Phantom[error] }
+flush := kont.ExprPerform(Flush{})
+
+_, live := kont.StepExpr(flush)
+err, next, ok := live.TryResume(nil)
+fmt.Println(err, next, ok) // <nil> <nil> true
+
+_, abandoned := kont.StepExpr(flush)
+abandoned.Discard()
+err, next, ok = abandoned.TryResume(nil)
+fmt.Println(err, next, ok) // <nil> <nil> false
 ```
 
-応答を待つ間は、`Op()` で保留中の操作を何度でも確認できます。`Resume`、`TryResume`、`Discard` のいずれかを最初に呼び出すと、サスペンションが消費されます。その後に `Resume` を呼び出すとパニックが発生します。[ステップ実行と所有権の証明](proofs/README.md)
+ステップ添字モデルでは、計算の先頭から有限個のステップを調べるときに、呼び出し側が残りのステップ数を `StepIndex` で表します。`Step`、`StepExpr`、`Suspension` の実行時の挙動は変わりません。
+
+[実行可能な例](example_step_test.go) · [サスペンションの扱い方](agents/drive-effects.md) · [ステップ実行と所有権の証明](proofs/README.md)
 
 ## 複合エフェクト
 
-複合ランナーは単一のハンドラから複数のエフェクトファミリをディスパッチします。
+各ランナーは複数の種類のエフェクトをまとめて処理します。エラーを扱う 2 つのランナーは、結果が `Left` でもエラー発生直前の状態を返します。
 
 ```go
-// State + Reader
-result, state := kont.RunStateReader[int, string, int](0, "env", comp)
+read := kont.Perform(kont.Get[int]{})
+load := kont.AskReader(func(n int) kont.Eff[int] {
+	return kont.PutState(n, read)
+})
+value, state := kont.RunStateReader(0, 3, load)
+fmt.Println(value, state) // 3 3
 
-// State + Error（エラー時も state は常に利用可能）
-result, state := kont.RunStateError[int, string, int](0, comp) // result: Either[string, int]
+fail := kont.ThrowError[string, int]("full")
+outcome, state := kont.RunStateError[int, string](0, kont.PutState(4, fail))
+fmt.Println(outcome.IsLeft(), state) // true 4
 
-// State + Writer
-result, state, logs := kont.RunStateWriter[int, string, int](0, comp)
+logged := kont.TellWriter("read", read)
+value, state, logs := kont.RunStateWriter[int, string](5, logged)
+fmt.Println(value, state, logs) // 5 5 [read]
 
-// Reader + State + Error
-result, state := kont.RunReaderStateError[string, int, string, int]("env", 0, comp)
+checked := kont.Bind(load, func(n int) kont.Eff[int] {
+	if n > 3 {
+		return fail
+	}
+	return kont.Pure(n)
+})
+outcome, state = kont.RunReaderStateError[int, int, string](4, 0, checked)
+fmt.Println(outcome.IsLeft(), state) // true 4
 ```
 
 すべての複合ランナーには Expr 版があります（`RunStateReaderExpr`、`RunStateErrorExpr`、`RunStateWriterExpr`、`RunReaderStateErrorExpr`）。
@@ -180,23 +226,39 @@ result, state := kont.RunReaderStateError[string, int, string, int]("env", 0, co
 
 ### Bracket
 
+`Bracket` は `RunError` で `use` を実行します。他の種類のエフェクトは `use` の中で処理してください。`use` が正常に戻るか、型が一致する `Throw[E]` を送出すると、`Bracket` は `release` を呼び出します。Go のパニックが `use` の外に伝播した場合は `release` を呼び出しません。
+
+ここでは `use` がバイト列を文字列にコピーした後、`release` がバッファをゼロで埋めます。
+
 ```go
-comp := kont.Bracket[error, *File, string](
-    acquire,
-    func(f *File) kont.Eff[struct{}] {
-        f.Close()
-        return kont.Pure(struct{}{})
-    },
-    func(f *File) kont.Eff[string] {
-        return kont.Pure(f.ReadAll())
-    },
+buf := []byte("abc")
+work := kont.Bracket[string](
+	kont.Pure(buf),
+	func(b []byte) kont.Eff[struct{}] {
+		clear(b)
+		return kont.Pure(struct{}{})
+	},
+	func(b []byte) kont.Eff[string] {
+		return kont.Pure(string(b))
+	},
 )
+result, pending := kont.Step(work)
+fmt.Println(pending == nil, buf) // true [0 0 0]
+fmt.Println(result.GetRight())   // abc true
 ```
 
 ### OnError
 
+後処理が成功すると、`OnError` は元のエラーを伝播させます。後処理が同じ型の別のエラーを送出した場合は、そのエラーが伝播します。
+
 ```go
-comp := kont.OnError(riskyOp(), errorCleanup)
+body := kont.ThrowError[string, int]("short read")
+work := kont.OnError(body, func(reason string) kont.Eff[struct{}] {
+	fmt.Println("cleanup", reason) // cleanup short read
+	return kont.Pure(struct{}{})
+})
+result := kont.RunError[string](work)
+fmt.Println(result.GetLeft()) // short read true
 ```
 
 ## 脱関数化評価
@@ -208,16 +270,16 @@ comp := kont.OnError(riskyOp(), errorCleanup)
 ```go
 c := kont.ExprReturn(42)
 c = kont.ExprMap(c, func(x int) int { return x * 2 })
-result := kont.RunPure(c) // 84
+fmt.Println(kont.RunPure(c)) // 84
 ```
 
 ### Bind（モナドチェーン）
 
 ```go
 c := kont.ExprBind(kont.ExprReturn(10), func(x int) kont.Expr[string] {
-    return kont.ExprReturn(fmt.Sprintf("value=%d", x))
+	return kont.ExprReturn(fmt.Sprintf("value=%d", x))
 })
-result := kont.RunPure(c) // "value=10"
+fmt.Println(kont.RunPure(c)) // value=10
 ```
 
 ### マルチステージパイプライン
@@ -225,13 +287,13 @@ result := kont.RunPure(c) // "value=10"
 ```go
 c := kont.ExprReturn(1)
 c = kont.ExprBind(c, func(x int) kont.Expr[int] {
-    return kont.ExprReturn(x + 1)
+	return kont.ExprReturn(x + 1)
 })
 c = kont.ExprMap(c, func(x int) int { return x * 3 })
 c = kont.ExprBind(c, func(x int) kont.Expr[int] {
-    return kont.ExprMap(kont.ExprReturn(x), func(y int) int { return y + 10 })
+	return kont.ExprMap(kont.ExprReturn(x), func(y int) int { return y + 10 })
 })
-result := kont.RunPure(c) // ((1+1)*3)+10 = 16
+fmt.Println(kont.RunPure(c)) // 16
 ```
 
 ### Then（結果を破棄する逐次実行）
@@ -240,56 +302,55 @@ result := kont.RunPure(c) // ((1+1)*3)+10 = 16
 first := kont.ExprReturn("ignored")
 second := kont.ExprReturn(42)
 c := kont.ExprThen(first, second)
-result := kont.RunPure(c) // 42
+fmt.Println(kont.RunPure(c)) // 42
 ```
 
 ### Expr エフェクト
 
-Expr 計算は `HandleExpr` と専用ランナーを通じて同じ標準エフェクトをサポート。`ExprBind`/`ExprThen`/`ExprMap` と `ExprPerform` を直接合成：
+`ExprPerform` を `ExprBind`、`ExprThen`、`ExprMap` と組み合わせます。`Expr` と `Cont` の標準ランナーは同じ種類のエフェクトを扱えます。独自のハンドラには `HandleExpr` を使います。
 
 ```go
-// s := Get; Put(s+10); Get
 comp := kont.ExprBind(kont.ExprPerform(kont.Get[int]{}), func(s int) kont.Expr[int] {
-    return kont.ExprThen(kont.ExprPerform(kont.Put[int]{Value: s + 10}),
-        kont.ExprPerform(kont.Get[int]{}))
+	return kont.ExprThen(kont.ExprPerform(kont.Put[int]{Value: s + 10}),
+		kont.ExprPerform(kont.Get[int]{}))
 })
 result, state := kont.RunStateExpr[int, int](0, comp)
+fmt.Println(result, state) // 10 10
 ```
 
 ```go
-// Reader
 comp := kont.ExprBind(kont.ExprPerform(kont.Ask[string]{}), func(env string) kont.Expr[string] {
-    return kont.ExprReturn(env)
+	return kont.ExprReturn(env)
 })
 result := kont.RunReaderExpr[string, string]("hello", comp)
+fmt.Println(result) // hello
 ```
 
 ```go
-// Writer
 comp := kont.ExprThen(kont.ExprPerform(kont.Tell[string]{Value: "log"}),
-    kont.ExprReturn(42))
+	kont.ExprReturn(42))
 result, logs := kont.RunWriterExpr[string, int](comp)
+fmt.Println(result, logs) // 42 [log]
 ```
 
 ```go
-// Error
 result := kont.RunErrorExpr[string, int](kont.ExprThrowError[string, int]("fail"))
-// result.IsLeft() == true
+fmt.Println(result.GetLeft()) // fail true
 ```
 
 ### 直接フレーム構築
 
-上級者向け：フレームチェーンを直接構築・評価：
+フレームを直接構築する場合は、各フレームに渡す値に合わせて型アサーションを記述してください。
 
 ```go
 expr := kont.Expr[int]{
-    Value: 5,
-    Frame: &kont.MapFrame[kont.Erased, kont.Erased]{
-        F:    func(v kont.Erased) kont.Erased { return v.(int) * 10 },
-        Next: kont.ReturnFrame{},
-    },
+	Value: 5,
+	Frame: &kont.MapFrame[kont.Erased, kont.Erased]{
+		F:    func(v kont.Erased) kont.Erased { return v.(int) * 10 },
+		Next: kont.ReturnFrame{},
+	},
 }
-result := kont.RunPure(expr) // 50
+fmt.Println(kont.RunPure(expr)) // 50
 ```
 
 ## ブリッジ：Reify / Reflect
@@ -303,6 +364,7 @@ cont := kont.GetState(func(s int) kont.Eff[int] {
 })
 expr := kont.Reify(cont)
 result, state := kont.RunStateExpr[int, int](5, expr)
+fmt.Println(result, state) // 10 5
 ```
 
 `Reflect` は式の最終値を呼び出し元の継続に渡します。`Shift` や `Suspend` に渡した関数は、継続の呼び出しを省くことも、複数回呼び出すことも、その戻り値を使うこともできます。その場合、`Map` や `Bind` の中で `Reflect(Reify(m))` と `m` の振る舞いが異なることがあります。
@@ -314,47 +376,68 @@ expr := kont.ExprBind(kont.ExprPerform(kont.Get[int]{}), func(s int) kont.Expr[i
 })
 cont := kont.Reflect(expr)
 result, state := kont.RunState[int, int](5, cont)
+fmt.Println(result, state) // 10 5
 ```
 
 ## 実用レシピ
 
-典型的なエンドツーエンドのパターンは、`Expr` 計算をステッピング API およびリソース安全性と組み合わせる：
+同じ 2 回の検索を `Expr` で表すこともできます。呼び出し側はキャッシュから応答を返し、キーが見つからなければループを抜けます。応答を待つ間はその時点のサスペンションを保持します。ここでは `node-7` のアドレスが後から届きます。
 
 ```go
-// 1. エフェクトを発火する脱関数化計算を構築する。
-type Op struct {
-    kont.Phantom[int]
-    Seed int
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
 }
-
-prog := kont.ExprBind(
-    kont.ExprReturn(0),
-    func(seed int) kont.Expr[int] {
-        return kont.ExprPerform(Op{Seed: seed})
-    },
-)
-
-// 2. 一度ステップ実行する。サスペンドした場合、呼び出し側がアフィンな resume を所有する。
-v, susp := kont.StepExpr[int](prog)
-for susp != nil {
-    // 3. 外部 —— たとえば proactor ループ —— からサスペンションを駆動し、
-    //    ディスパッチされた値で 1 回だけ再開する。
-    v, susp = susp.Resume(handle(susp.Op()))
+lookup := func(key string) kont.Expr[string] {
+	return kont.ExprPerform(Lookup{Key: key})
 }
-_ = v
-```
+resolve := kont.ExprBind(lookup("primary"), lookup)
 
-`use` が正常に戻るか、型が一致する `Throw[E]` を送出すると、`Bracket` は `release` を呼び出します。Go のパニックが `use` の外に伝播した場合、`release` は呼び出されません。`acquire` と `release` のエフェクトは外側のハンドラが処理します。[Bracket の例](#bracket)
-
-```go
-outcome, pending := kont.Step(kont.Bracket[error](acquire, release, use))
+cache := map[string]string{"primary": "node-7"}
+address, pending := kont.StepExpr(resolve)
 for pending != nil {
-    outcome, pending = pending.Resume(handle(pending.Op()))
+	reply, hit := cache[pending.Op().(Lookup).Key]
+	if !hit {
+		break
+	}
+	address, pending = pending.Resume(reply)
 }
-_ = outcome
+
+if pending != nil {
+	fmt.Println(pending.Op().(Lookup).Key) // node-7
+	address, pending = pending.Resume("192.0.2.7")
+}
+fmt.Println(address, pending == nil) // 192.0.2.7 true
 ```
 
-外部ランタイムがサスペンションを破棄した場合、その時点で所有するリソースの解放はランタイムが担います。`Discard` は保留中のコールバックを呼び出さずに継続フレームを解放します。
+[`Bracket`](#bracket) では、呼び出し側が `acquire` と `release` の操作を処理します。`Borrow` にスロット番号 `7` を返します。`use` が失敗しても、次の操作はそのスロットの `Release` です。解放を終えて `struct{}{}` を返すと、最終結果の `Either[string, int]` が得られます。
+
+```go
+type Borrow struct{ kont.Phantom[int] }
+type Release struct {
+	kont.Phantom[struct{}]
+	ID int
+}
+
+work := kont.Bracket[string](
+	kont.Perform(Borrow{}),
+	func(id int) kont.Eff[struct{}] {
+		return kont.Perform(Release{ID: id})
+	},
+	func(id int) kont.Eff[int] {
+		return kont.ThrowError[string, int]("bad frame")
+	},
+)
+_, borrow := kont.Step(work)
+_, release := borrow.Resume(7)
+fmt.Println(release.Op().(Release).ID) // 7
+
+outcome, next := release.Resume(struct{}{})
+fmt.Println(next == nil)       // true
+fmt.Println(outcome.GetLeft()) // bad frame true
+```
+
+`Discard` が先にサスペンションを消費すると、継続フレームが解放され、`release` の残りの処理を含む未実行のコールバックは呼び出されません。再開処理が先にサスペンションを消費した場合は、`Discard` が戻った時点でもコールバックが実行中のことがあります。外部リソースの管理は引き続き呼び出し側が担います。
 
 ## ベンチマーク
 
@@ -368,32 +451,18 @@ go test -run='^$' -bench='^(BenchmarkWarmCycle|BenchmarkStepProtocol)$' -benchme
 
 ## 参考文献
 
-- John C. Reynolds. 1972. Definitional Interpreters for Higher-Order Programming Languages. In *Proc. ACM Annual
-  Conference (ACM '72)*. 717–740. https://doi.org/10.1145/800194.805852
-- Eugenio Moggi. 1989. Computational Lambda-Calculus and Monads. In *Proc. 4th Annual Symposium on Logic in Computer
-  Science (LICS '89)*. 14–23. https://doi.org/10.1109/LICS.1989.39155
-- Olivier Danvy and Andrzej Filinski. 1990. Abstracting Control. In *Proc. 1990 ACM Conference on LISP and Functional
-  Programming (LFP '90)*. 151–160. https://doi.org/10.1145/91556.91622
-- Andrzej Filinski. 1994. Representing Monads. In *Proc. 21st ACM SIGPLAN-SIGACT Symposium on Principles of Programming
-  Languages (POPL '94)*. 446–457. https://doi.org/10.1145/174675.178047
-- David Walker and Kevin Watkins. 2001. On Regions and Linear Types (Extended Abstract). In *Proc. 6th ACM SIGPLAN
-  International Conference on Functional Programming (ICFP '01)*. 181–192. https://doi.org/10.1145/507635.507658
-- Gordon D. Plotkin and John Power. 2002. Notions of Computation Determine Monads. In *Proc. 5th International
-  Conference on Foundations of Software Science and Computation Structures (FoSSaCS '02)*. LNCS 2303,
-  342–356. https://doi.org/10.1007/3-540-45931-6_24
-- Gordon D. Plotkin and Matija Pretnar. 2009. Handlers of Algebraic Effects. In *Proc. 18th European Symposium on
-  Programming (ESOP '09)*. LNCS 5502, 80–94. https://doi.org/10.1007/978-3-642-00590-9_7
-- Ohad Kammar, Sam Lindley, and Nicolas Oury. 2013. Handlers in Action. In *Proc. 18th ACM SIGPLAN International
-  Conference on Functional Programming (ICFP '13)*. 145–158. https://doi.org/10.1145/2500365.2500590
-- Gordon D. Plotkin and Matija Pretnar. 2013. Handling Algebraic Effects. *Logical Methods in Computer Science* 9, 4 (
-  Dec. 2013), Paper 23, 36 pages. https://arxiv.org/abs/1312.1399
-- Daniel Hillerström and Sam Lindley. 2018. Shallow Effect Handlers. In *Proc. 16th Asian Symposium on Programming
-  Languages and Systems (APLAS '18)*. LNCS 11275,
-  415–435. https://homepages.inf.ed.ac.uk/slindley/papers/shallow-extended.pdf
-- Daniel Hillerström, Sam Lindley, and Robert Atkey. 2020. Effect Handlers via Generalised Continuations. *Journal of
-  Functional Programming* 30 (2020), e5. https://bentnib.org/handlers-cps-journal.pdf
-- Wenhao Tang and Sam Lindley. 2026. Rows and Capabilities as Modal Effects. In *Proc. 53rd ACM SIGPLAN Symposium on
-  Principles of Programming Languages (POPL '26)*. https://arxiv.org/abs/2507.10301
+- John C. Reynolds. 1972. Definitional Interpreters for Higher-Order Programming Languages. In *Proc. ACM Annual Conference (ACM '72)*. 717–740. https://doi.org/10.1145/800194.805852
+- Eugenio Moggi. 1989. Computational Lambda-Calculus and Monads. In *Proc. 4th Annual Symposium on Logic in Computer Science (LICS '89)*. 14–23. https://doi.org/10.1109/LICS.1989.39155
+- Olivier Danvy and Andrzej Filinski. 1990. Abstracting Control. In *Proc. 1990 ACM Conference on LISP and Functional Programming (LFP '90)*. 151–160. https://doi.org/10.1145/91556.91622
+- Andrzej Filinski. 1994. Representing Monads. In *Proc. 21st ACM SIGPLAN-SIGACT Symposium on Principles of Programming Languages (POPL '94)*. 446–457. https://doi.org/10.1145/174675.178047
+- David Walker and Kevin Watkins. 2001. On Regions and Linear Types (Extended Abstract). In *Proc. 6th ACM SIGPLAN International Conference on Functional Programming (ICFP '01)*. 181–192. https://doi.org/10.1145/507635.507658
+- Gordon D. Plotkin and John Power. 2002. Notions of Computation Determine Monads. In *Proc. 5th International Conference on Foundations of Software Science and Computation Structures (FoSSaCS '02)*. LNCS 2303, 342–356. https://doi.org/10.1007/3-540-45931-6_24
+- Gordon D. Plotkin and Matija Pretnar. 2009. Handlers of Algebraic Effects. In *Proc. 18th European Symposium on Programming (ESOP '09)*. LNCS 5502, 80–94. https://doi.org/10.1007/978-3-642-00590-9_7
+- Ohad Kammar, Sam Lindley, and Nicolas Oury. 2013. Handlers in Action. In *Proc. 18th ACM SIGPLAN International Conference on Functional Programming (ICFP '13)*. 145–158. https://doi.org/10.1145/2500365.2500590
+- Gordon D. Plotkin and Matija Pretnar. 2013. Handling Algebraic Effects. *Logical Methods in Computer Science* 9, 4 ( Dec. 2013), Paper 23, 36 pages. https://arxiv.org/abs/1312.1399
+- Daniel Hillerström and Sam Lindley. 2018. Shallow Effect Handlers. In *Proc. 16th Asian Symposium on Programming Languages and Systems (APLAS '18)*. LNCS 11275, 415–435. https://homepages.inf.ed.ac.uk/slindley/papers/shallow-extended.pdf
+- Daniel Hillerström, Sam Lindley, and Robert Atkey. 2020. Effect Handlers via Generalised Continuations. *Journal of Functional Programming* 30 (2020), e5. https://bentnib.org/handlers-cps-journal.pdf
+- Wenhao Tang and Sam Lindley. 2026. Rows and Capabilities as Modal Effects. In *Proc. 53rd ACM SIGPLAN Symposium on Principles of Programming Languages (POPL '26)*. https://arxiv.org/abs/2507.10301
 
 ## ライセンス
 
