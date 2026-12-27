@@ -168,7 +168,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-可以反复调用 `Op()` 查看待处理的操作。首次调用 `Resume`、`TryResume` 或 `Discard` 会消耗该挂起句柄。此后再调用 `Resume` 会触发 panic，调用 `TryResume` 则返回 `ok == false`。
+可以反复调用 `Op()` 查看待处理的操作。`Resume`、`TryResume`、`Discard` 和 `TryDiscard` 中只有一次调用能消耗该挂起句柄。此后再调用 `Resume` 会触发 panic，调用 `TryResume` 则返回 `ok == false`。如果只有成功放弃该句柄的调用方才能报告超时，请使用 `TryDiscard`。
 
 先检查 `ok`，再看其余返回值。下面两次请求刷新缓冲区，调用方都以 `nil` 表示没有错误。只有第一次回复使计算完成，因为调用方在第二次回复到达前已丢弃对应的挂起句柄。
 
@@ -179,9 +179,10 @@ flush := kont.ExprPerform(Flush{})
 _, live := kont.StepExpr(flush)
 err, next, ok := live.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> true
+fmt.Println(live.TryDiscard()) // false
 
 _, abandoned := kont.StepExpr(flush)
-abandoned.Discard()
+fmt.Println(abandoned.TryDiscard()) // true
 err, next, ok = abandoned.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> false
 ```
@@ -437,7 +438,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-如果 `Discard` 先消耗了挂起句柄，它会释放续体帧并跳过剩余的回调，包括 `release` 中尚未执行的步骤。如果恢复操作先消耗了句柄，`Discard` 返回时，恢复操作的回调可能仍在运行。外部资源仍由调用方负责管理。
+成功放弃挂起句柄会释放续体帧并跳过剩余的回调，包括 `release` 中尚未执行的步骤。如果 `TryDiscard` 返回 `false`，说明另一次调用已消耗该句柄，其回调可能仍在运行。必须完成的清理工作应由独立的所有者负责。
 
 ## 基准测试
 

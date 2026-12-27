@@ -87,10 +87,12 @@
 //   - [Suspension.Op]: Returns the effect operation that caused the suspension
 //   - [Suspension.Resume]: Advance to the next suspension or completion (panics on reuse)
 //   - [Suspension.TryResume]: Returns false if the suspension was already consumed
-//   - [Suspension.Discard]: Drop without invoking
+//   - [Suspension.Discard] drops a pending continuation without invoking it.
+//   - [Suspension.TryDiscard] also reports whether this call consumed it.
 //
 // Returns (value, nil) on completion, or (zero, [*Suspension]) when pending.
-// Affine semantics: each [Suspension] may be resumed at most once.
+// Each [Suspension] can be resumed or discarded once. A failed attempt
+// can return while the winning callback is still running.
 //
 // # Algebraic Effects
 //
@@ -196,6 +198,9 @@
 //   - [Bracket] calls release after [RunError] returns a value or error from use.
 //   - [OnError] runs cleanup for an error caught from its body.
 //
+// Discard skips pending callbacks, including any remaining steps in release.
+// Keep an independent owner for cleanup that must survive abandonment.
+//
 // # Affine Continuations
 //
 // [Affine] wraps a continuation with one-shot enforcement:
@@ -203,7 +208,8 @@
 //   - [Once]: Create an affine continuation
 //   - [Affine.Resume]: Invoke (panics on reuse)
 //   - [Affine.TryResume]: Returns false if the continuation was already consumed
-//   - [Affine.Discard]: Drop without invoking
+//   - [Affine.Discard] drops a pending callback without invoking it.
+//   - [Affine.TryDiscard] also reports whether this call consumed it.
 //
 // # Bridge: Reify / Reflect
 //

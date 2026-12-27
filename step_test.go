@@ -736,12 +736,17 @@ func TestSuspensionContendedDiscard(t *testing.T) {
 							wins.Add(1)
 						}
 					})
-					wg.Go(func() { <-start; s.Discard() })
+					wg.Go(func() {
+						<-start
+						if s.TryDiscard() {
+							wins.Add(1)
+						}
+					})
 				}
 				close(start)
 				wg.Wait()
-				if wins.Load() > 1 {
-					t.Fatalf("%d successful resumes", wins.Load())
+				if wins.Load() != 1 {
+					t.Fatalf("%d successful claims, want one resume or discard", wins.Load())
 				}
 				if _, _, ok := s.TryResume(31); ok {
 					t.Fatal("consumed handle accepted another reply")

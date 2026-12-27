@@ -5,9 +5,34 @@
 package kont_test
 
 import (
-	"code.hybscloud.com/kont"
 	"testing"
+
+	"code.hybscloud.com/kont"
 )
+
+func TestTryDiscardAllocations(t *testing.T) {
+	// Measure the claims separately from allocating the handles. AllocsPerRun
+	// also executes one warm-up iteration.
+	const runs = 100
+	var callbacks [runs + 1]*kont.Affine[int, int]
+	var requests [runs + 1]*kont.Suspension[int]
+	op := kont.ExprPerform(kont.Get[int]{})
+	for i := range requests {
+		callbacks[i] = kont.Once(func(v int) int { return v })
+		_, requests[i] = kont.StepExpr(op)
+	}
+	i := 0
+	allocs := testing.AllocsPerRun(runs, func() {
+		a, s := callbacks[i], requests[i]
+		if !a.TryDiscard() || !s.TryDiscard() || a.TryDiscard() || s.TryDiscard() {
+			t.Fatal("unexpected claim result")
+		}
+		i++
+	})
+	if allocs != 0 {
+		t.Errorf("TryDiscard allocated %v times per iteration", allocs)
+	}
+}
 
 func TestExprAllocationsPure(t *testing.T) {
 	expr := kont.ExprReturn(42)

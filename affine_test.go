@@ -78,6 +78,9 @@ func TestAffineDiscard(t *testing.T) {
 	aff := kont.Once(k)
 
 	aff.Discard()
+	if aff.TryDiscard() {
+		t.Fatal("TryDiscard won after Discard")
+	}
 
 	// Resume after discard should fail
 	_, ok := aff.TryResume(42)
@@ -89,7 +92,9 @@ func TestAffineDiscard(t *testing.T) {
 func TestAffineDiscardThenPanic(t *testing.T) {
 	k := func(x int) int { return x }
 	aff := kont.Once(k)
-	aff.Discard()
+	if !aff.TryDiscard() || aff.TryDiscard() {
+		t.Fatal("only the first discard should win")
+	}
 
 	defer func() {
 		r := recover()
@@ -181,7 +186,7 @@ func TestAffineConcurrentTryResume(t *testing.T) {
 
 func TestAffineContendedDiscard(t *testing.T) {
 	for range 32 {
-		var called, result, resumed bool
+		var called, result, resumed, discarded bool
 		aff := kont.Once(func(v bool) bool {
 			called = true
 			return v
@@ -194,12 +199,12 @@ func TestAffineContendedDiscard(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-start
-			aff.Discard()
+			discarded = aff.TryDiscard()
 		})
 		close(start)
 		wg.Wait()
-		if result != resumed || called != resumed {
-			t.Fatalf("TryResume returned (%t, %t), callback ran %t", result, resumed, called)
+		if discarded == resumed || result != resumed || called != resumed {
+			t.Fatalf("TryResume = (%t, %t), TryDiscard = %t, callback ran %t", result, resumed, discarded, called)
 		}
 		if _, ok := aff.TryResume(true); ok {
 			t.Fatal("consumed handle accepted another resume")

@@ -10,8 +10,8 @@ import "sync/atomic"
 // Share the pointer returned by [Once]. Copying an unused Affine lets both
 // copies invoke the same callback.
 //
-// Resume, TryResume, and Discard may compete. The winner clears the stored
-// callback. Later Resume calls panic and TryResume calls return false.
+// Resume, TryResume, Discard, and TryDiscard may compete. Only the first
+// claim succeeds. The winner clears the stored callback.
 // The total number of attempts on one handle must fit in a uintptr.
 type Affine[R, A any] struct {
 	attempts atomic.Uintptr
@@ -37,6 +37,7 @@ func (a *Affine[R, A]) Resume(v A) R {
 
 // TryResume attempts to invoke the continuation.
 // Returns (result, true) on success, or (zero, false) if already used.
+// On false, this call did not pass v to the callback.
 func (a *Affine[R, A]) TryResume(v A) (R, bool) {
 	if !claimOnce(&a.attempts) {
 		var zero R
@@ -47,12 +48,22 @@ func (a *Affine[R, A]) TryResume(v A) (R, bool) {
 	return k(v), true
 }
 
-// Discard releases the callback without invoking it. Repeated calls have no effect.
-// If a concurrent resume wins, its callback may still be running when Discard returns.
+// Discard drops a pending callback without invoking it. If a resume
+// already won, its callback may still be running when Discard returns.
+// Use [Affine.TryDiscard] if the caller needs to know whether it won.
 func (a *Affine[R, A]) Discard() {
-	if claimOnce(&a.attempts) {
-		a.resume = nil
+	a.TryDiscard()
+}
+
+// TryDiscard reports whether this call claimed the continuation and
+// dropped its callback without invoking it. On false, another call won
+// and its callback may still be running.
+func (a *Affine[R, A]) TryDiscard() bool {
+	if !claimOnce(&a.attempts) {
+		return false
 	}
+	a.resume = nil
+	return true
 }
 
 // Keeping the atomic add outside the generic methods lets Go 1.27 inline it in callers.
