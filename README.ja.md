@@ -168,7 +168,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-`Op()` で保留中の操作を何度でも確認できます。`Resume`、`TryResume`、`Discard` のいずれかを最初に呼び出すと、サスペンションが消費されます。消費後に `Resume` を呼ぶとパニックが発生し、`TryResume` を呼ぶと `ok == false` になります。
+`Op()` で保留中の操作を何度でも確認できます。`Resume`、`TryResume`、`Discard`、`TryDiscard` のうち、サスペンションを消費できるのは最初の 1 回だけです。消費後に `Resume` を呼ぶとパニックが発生し、`TryResume` は `ok == false` を返します。破棄に成功した呼び出し側だけがタイムアウトを通知する場合は、`TryDiscard` を使います。
 
 ほかの戻り値を使う前に `ok` を確認します。次の例では、2 回のフラッシュ要求に対して、どちらもエラーなしを表す `nil` を返します。2 回目は応答が届く前に呼び出し側がサスペンションを破棄したため、計算が完了するのは 1 回目だけです。
 
@@ -179,9 +179,10 @@ flush := kont.ExprPerform(Flush{})
 _, live := kont.StepExpr(flush)
 err, next, ok := live.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> true
+fmt.Println(live.TryDiscard()) // false
 
 _, abandoned := kont.StepExpr(flush)
-abandoned.Discard()
+fmt.Println(abandoned.TryDiscard()) // true
 err, next, ok = abandoned.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> false
 ```
@@ -437,7 +438,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-`Discard` が先にサスペンションを消費すると、継続フレームが解放され、`release` の残りの処理を含む未実行のコールバックは呼び出されません。再開処理が先にサスペンションを消費した場合は、`Discard` が戻った時点でもコールバックが実行中のことがあります。外部リソースの管理は引き続き呼び出し側が担います。
+サスペンションの破棄に成功すると、継続フレームが解放され、`release` の残りの処理を含む未実行のコールバックは呼び出されません。`TryDiscard` が `false` を返す場合、別の呼び出しがすでにサスペンションを消費しており、コールバックがまだ実行中のことがあります。必ず完了させる必要がある後処理は、継続とは独立して管理してください。
 
 ## ベンチマーク
 

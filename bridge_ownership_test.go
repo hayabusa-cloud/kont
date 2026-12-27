@@ -160,17 +160,32 @@ func TestDeepBridgeAbandonment(t *testing.T) {
 }
 
 func TestAbandonTypedFrameConsumesCapture(t *testing.T) {
-	for _, exit := range []string{"handler", "discard"} {
+	for _, exit := range []string{"handler", "discard", "throw", "reflected throw"} {
 		t.Run(exit, func(t *testing.T) {
 			m, effect, tail := acquiredBridgeExpr()
 			capture := kont.Reify(kont.Reflect(m))
 			wrapper := &kont.MapFrame[int, int]{F: func(int) int { panic("abandoned map") }, Next: capture.Frame}
-			outer := kont.ExprThen(kont.ExprPerform(kont.Get[int]{}), kont.ExprSuspend[int](wrapper.AsFrame()))
-			if exit == "handler" {
+			later := kont.ExprSuspend[int](wrapper.AsFrame())
+			switch exit {
+			case "handler":
+				outer := kont.ExprThen(kont.ExprPerform(kont.Get[int]{}), later)
 				kont.HandleExpr(outer, kont.HandleFunc[int](func(kont.Operation) (kont.Resumed, bool) { return 42, false }))
-			} else {
-				_, s := kont.StepExpr(outer)
-				s.Discard()
+			case "discard":
+				_, s := kont.StepExpr(kont.ExprThen(kont.ExprPerform(kont.Get[int]{}), later))
+				if !s.TryDiscard() {
+					t.Fatal("discard lost on a fresh suspension")
+				}
+			case "throw", "reflected throw":
+				outer := kont.ExprThen(kont.ExprThrowError[string, int]("stop"), later)
+				var result kont.Either[string, int]
+				if exit == "throw" {
+					result = kont.RunErrorExpr[string](outer)
+				} else {
+					result = kont.RunError[string](kont.Reflect(outer))
+				}
+				if err, ok := result.GetLeft(); !ok || err != "stop" {
+					t.Fatalf("throw returned (%q, %t)", err, ok)
+				}
 			}
 			if effect.Resume != nil || tail.Unwind != nil {
 				t.Error("capture retained its pooled frames")
@@ -182,6 +197,54 @@ func TestAbandonTypedFrameConsumesCapture(t *testing.T) {
 			}()
 			kont.StepExpr(capture)
 		})
+	}
+}
+
+func TestBridgeEffectfulBind(t *testing.T) {
+	for _, entry := range []string{"Reify", "Reflect"} {
+		for _, stop := range []string{"before bind", "inside bind", "return"} {
+			t.Run(entry+"/"+stop, func(t *testing.T) {
+				var binds, returns int
+				after := func(n int) kont.Expr[bool] {
+					binds++
+					return kont.ExprMap(kont.ExprPerform(kont.Ask[string]{}), func(s string) bool {
+						returns++
+						return len(s) == n
+					})
+				}
+				m := kont.Reify(kont.Perform(kont.Get[int]{}))
+				var first *kont.Suspension[bool]
+				if entry == "Reify" {
+					_, first = kont.StepExpr(kont.ExprBind(m, after))
+				} else {
+					_, first = kont.Step(kont.Bind(kont.Reflect(m), func(n int) kont.Eff[bool] {
+						return kont.Reflect(after(n))
+					}))
+				}
+				if first == nil || first.Op() != (kont.Get[int]{}) || binds != 0 {
+					t.Fatal("expected Get before bind")
+				}
+				if stop == "before bind" {
+					if !first.TryDiscard() || binds != 0 {
+						t.Fatal("discard entered bind")
+					}
+					return
+				}
+				_, next := first.Resume(3)
+				if next == nil || next.Op() != (kont.Ask[string]{}) || binds != 1 || first.TryDiscard() {
+					t.Fatal("expected a single transfer to Ask")
+				}
+				if stop == "inside bind" {
+					if !next.TryDiscard() || returns != 0 {
+						t.Fatal("discard evaluated the final map")
+					}
+					return
+				}
+				if ok, last := next.Resume("abc"); !ok || last != nil || returns != 1 {
+					t.Fatal("expected a single true answer")
+				}
+			})
+		}
 	}
 }
 

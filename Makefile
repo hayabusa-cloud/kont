@@ -1,11 +1,13 @@
 .PHONY: check test bench
 
 check:
-	gofmt -l . | grep . && exit 1 || true
-	go mod tidy
+	@files=$$(gofmt -l .) || exit 1; \
+	if [ -n "$$files" ]; then echo "$$files"; exit 1; fi
+	go mod tidy -diff
 	go vet ./...
 
 test:
+	go test -timeout 120s ./...
 	go test -timeout 120s -race -cover ./...
 
 bench:

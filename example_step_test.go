@@ -46,14 +46,60 @@ func ExampleStepExpr() {
 	_, live := kont.StepExpr(flush)
 	err, next, ok := live.TryResume(nil)
 	fmt.Println(err, next, ok)
+	fmt.Println(live.TryDiscard())
 
 	_, abandoned := kont.StepExpr(flush)
-	abandoned.Discard()
+	fmt.Println(abandoned.TryDiscard())
 	err, next, ok = abandoned.TryResume(nil)
 	fmt.Println(err, next, ok)
 	// Output:
 	// <nil> <nil> true
+	// false
+	// true
 	// <nil> <nil> false
+}
+
+// A timeout and a reply compete for the same request. The provider
+// gives each loan its own handle so duplicate notifications cannot
+// return an acquired slot or return a late slot twice.
+func ExampleSuspension_TryDiscard() {
+	type Borrow struct{ kont.Phantom[int] }
+	borrow := kont.ExprPerform(Borrow{})
+	// One provider goroutine owns available and processes all slot returns.
+	var available []int
+	timeout := func(s *kont.Suspension[int]) {
+		if s.TryDiscard() {
+			fmt.Println("timed out")
+		}
+	}
+	loan := func(slot int) *kont.Affine[bool, *kont.Suspension[int]] {
+		return kont.Once(func(s *kont.Suspension[int]) bool {
+			id, _, ok := s.TryResume(slot)
+			if ok {
+				fmt.Println("acquired", id)
+			} else {
+				available = append(available, slot)
+			}
+			return ok
+		})
+	}
+
+	_, first := kont.StepExpr(borrow)
+	slot7 := loan(7)
+	slot7.TryResume(first)
+	timeout(first)
+	slot7.TryResume(first) // duplicate
+
+	_, second := kont.StepExpr(borrow)
+	slot8 := loan(8)
+	timeout(second)
+	slot8.TryResume(second)
+	slot8.TryResume(second) // duplicate
+	fmt.Println("available", available)
+	// Output:
+	// acquired 7
+	// timed out
+	// available [8]
 }
 
 // The caller acknowledges release before receiving the error from use.

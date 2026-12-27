@@ -168,7 +168,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-Puede consultar `Op()` varias veces. La primera llamada a `Resume`, `TryResume` o `Discard` consume la suspensión. Si vuelve a usarla, `Resume` provoca un pánico y `TryResume` devuelve `ok == false`.
+Puede consultar `Op()` varias veces. Solo una llamada a `Resume`, `TryResume`, `Discard` o `TryDiscard` puede consumir la suspensión. Si vuelve a usarla, `Resume` provoca un pánico y `TryResume` devuelve `ok == false`. Use `TryDiscard` si solo quien logra descartar la suspensión debe avisar de que se agotó el tiempo.
 
 Compruebe `ok` antes de interpretar los demás resultados. En este ejemplo se responde con un error `nil` a dos solicitudes de vaciado de búfer. Solo la primera respuesta completa el cálculo porque se ha descartado la segunda suspensión antes de recibir la respuesta.
 
@@ -179,9 +179,10 @@ flush := kont.ExprPerform(Flush{})
 _, live := kont.StepExpr(flush)
 err, next, ok := live.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> true
+fmt.Println(live.TryDiscard()) // false
 
 _, abandoned := kont.StepExpr(flush)
-abandoned.Discard()
+fmt.Println(abandoned.TryDiscard()) // true
 err, next, ok = abandoned.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> false
 ```
@@ -438,7 +439,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-Si `Discard` consume la suspensión primero, libera los marcos de la continuación y omite las llamadas pendientes, incluidos los pasos restantes de `release`. Si se reanuda primero el cálculo, la función de reanudación puede seguir ejecutándose cuando `Discard` retorna. El llamador sigue a cargo de los recursos externos.
+Al descartar la suspensión se liberan los marcos de la continuación y se omiten las llamadas pendientes, incluidos los pasos restantes de `release`. Si `TryDiscard` devuelve `false`, otra llamada ya consumió la suspensión y su función de reanudación podría seguir ejecutándose. Asigne las tareas de limpieza obligatorias a un responsable independiente.
 
 ## Pruebas de rendimiento
 

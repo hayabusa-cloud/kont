@@ -17,6 +17,9 @@ func TestSteppingReplyPrefixes(t *testing.T) {
 	}{
 		{"Step", kont.Step[int]},
 		{"Reify", func(m kont.Eff[int]) (int, *kont.Suspension[int]) { return kont.StepExpr(kont.Reify(m)) }},
+		{"Reflect", func(m kont.Eff[int]) (int, *kont.Suspension[int]) {
+			return kont.Step(kont.Reflect(kont.Reify(m)))
+		}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			// Each digit selects one of two typed replies, discard, or wait.
@@ -72,7 +75,9 @@ func checkReplyPrefix(t *testing.T, step func(kont.Eff[int]) (int, *kont.Suspens
 		choice := digits % 4
 		switch choice {
 		case 2:
-			s.Discard()
+			if !s.TryDiscard() || s.TryDiscard() {
+				t.Fatalf("discard at step %d did not win exactly once", i)
+			}
 			if _, _, won := s.TryResume(reply); won || calls != resumes {
 				t.Fatalf("discard at step %d invoked a callback", i)
 			}
@@ -90,6 +95,9 @@ func checkReplyPrefix(t *testing.T, step func(kont.Eff[int]) (int, *kont.Suspens
 		old := s
 		value, s = old.Resume(reply)
 		resumes++
+		if old.TryDiscard() {
+			t.Fatalf("discard won on the previous handle at step %d", i)
+		}
 		if _, _, won := old.TryResume(reply); won || starts != 1 || calls != resumes {
 			t.Fatalf("reply at step %d: starts %d, calls %d, want 1 and %d", i, starts, calls, resumes)
 		}
@@ -116,6 +124,9 @@ func TestDiscardDuringResume(t *testing.T) {
 		{"Expr", func(f func(int) int) (int, *kont.Suspension[int]) {
 			return kont.StepExpr(kont.ExprMap(kont.ExprPerform(kont.Get[int]{}), f))
 		}},
+		{"Reflect", func(f func(int) int) (int, *kont.Suspension[int]) {
+			return kont.Step(kont.Reflect(kont.ExprMap(kont.ExprPerform(kont.Get[int]{}), f)))
+		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			entered, proceed := make(chan struct{}), make(chan struct{})
@@ -132,6 +143,9 @@ func TestDiscardDuringResume(t *testing.T) {
 				}
 			}()
 			<-entered
+			if s.TryDiscard() {
+				t.Error("discard won while the callback was running")
+			}
 			s.Discard()
 			if _, _, won := s.TryResume(0); won {
 				t.Error("another reply won while the callback was running")

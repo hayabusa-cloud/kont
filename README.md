@@ -168,7 +168,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-You can inspect `Op()` repeatedly. The first call to `Resume`, `TryResume` or `Discard` consumes the suspension. On reuse, `Resume` panics and `TryResume` returns `ok == false`.
+You can inspect `Op()` repeatedly. Only one call to `Resume`, `TryResume`, `Discard` or `TryDiscard` can consume the suspension. On reuse, `Resume` panics and `TryResume` returns `ok == false`. Use `TryDiscard` when only the winner should report a timeout.
 
 Check `ok` before interpreting the other results. Both flush requests receive a nil error. Only the first reply completes the computation because the caller has already discarded the second suspension.
 
@@ -179,9 +179,10 @@ flush := kont.ExprPerform(Flush{})
 _, live := kont.StepExpr(flush)
 err, next, ok := live.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> true
+fmt.Println(live.TryDiscard()) // false
 
 _, abandoned := kont.StepExpr(flush)
-abandoned.Discard()
+fmt.Println(abandoned.TryDiscard()) // true
 err, next, ok = abandoned.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> false
 ```
@@ -437,7 +438,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-If `Discard` wins, it releases the continuation frames and skips the remaining callbacks, including any pending steps in `release`. If a resume wins, its callback may still be running when `Discard` returns. The caller remains responsible for external resources.
+A winning discard releases the continuation frames and skips the remaining callbacks, including any pending steps in `release`. If `TryDiscard` returns `false`, another caller won and its callback may still be running. Keep an independent owner for cleanup that must finish.
 
 ## Benchmarks
 

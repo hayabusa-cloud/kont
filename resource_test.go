@@ -26,6 +26,60 @@ func TestBracketGoPanic(t *testing.T) {
 	kont.Step(m)
 }
 
+func TestBracketLateAcquisition(t *testing.T) {
+	type borrow struct{ kont.Phantom[int] }
+	type release struct {
+		kont.Phantom[struct{}]
+		slot int
+	}
+	for _, order := range []string{"reply first", "discard first"} {
+		t.Run(order, func(t *testing.T) {
+			var uses, releases int
+			giveBack := func(slot int) kont.Eff[struct{}] {
+				releases++
+				return kont.Perform(release{slot: slot})
+			}
+			m := kont.Bracket[string](kont.Perform(borrow{}), giveBack, func(slot int) kont.Eff[int] {
+				uses++
+				return kont.ThrowError[string, int]("stop")
+			})
+			_, request := kont.Step(m)
+			canceled := order == "discard first"
+			if canceled && !request.TryDiscard() {
+				t.Fatal("expected cancellation to win")
+			}
+			_, pending, accepted := request.TryResume(7)
+			if accepted == canceled || request.TryDiscard() {
+				t.Fatal("wrong owner for the slot")
+			}
+			if accepted {
+				if pending == nil || pending.Op() != (release{slot: 7}) || uses != 1 {
+					t.Fatal("bracket did not return the acquired slot")
+				}
+				result, next := pending.Resume(struct{}{})
+				if err, ok := result.GetLeft(); !ok || err != "stop" || next != nil {
+					t.Fatal("lost the original error after release")
+				}
+			} else {
+				// The provider still owns this reply and must return the slot.
+				if pending != nil || uses != 0 || releases != 0 {
+					t.Fatal("abandoned bracket used the late reply")
+				}
+				_, cleanup := kont.Step(giveBack(7))
+				if cleanup == nil || cleanup.Op() != (release{slot: 7}) {
+					t.Fatal("missing independent release")
+				}
+				if _, next := cleanup.Resume(struct{}{}); next != nil {
+					t.Fatal("independent release did not finish")
+				}
+			}
+			if releases != 1 {
+				t.Fatalf("got %d releases, want one", releases)
+			}
+		})
+	}
+}
+
 func TestBracketDiscardDuringRelease(t *testing.T) {
 	finished := false
 	m := kont.Bracket[string](kont.Pure(1), func(int) kont.Eff[struct{}] {

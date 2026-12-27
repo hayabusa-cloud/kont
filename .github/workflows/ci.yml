@@ -6,34 +6,53 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
     strategy:
       matrix:
         go-version: ['1.27.x', 'stable']
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
 
-      - name: Format check
-        run: |
-          gofmt -l .
-          test -z "$(gofmt -l .)"
-
-      - name: Module tidy check
-        run: |
-          go mod tidy
-          git diff --exit-code go.mod go.sum
+      - name: Check formatting, module and vet
+        if: matrix.go-version == '1.27.x'
+        run: make check
 
       - name: Vet
+        if: matrix.go-version == 'stable'
         run: go vet ./...
 
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test -timeout 120s ./...
+
       - name: Test with race detection
+        if: matrix.go-version == 'stable'
+        run: go test -timeout 120s -race ./...
+
+      - name: Test with race detection and coverage
+        if: matrix.go-version == '1.27.x'
         run: go test -timeout 120s -race -covermode=atomic -coverprofile=coverage.out ./...
 
       - name: Upload coverage
@@ -41,14 +60,30 @@ jobs:
         if: matrix.go-version == '1.27.x'
         with:
           files: coverage.out
+          disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
 
-      - name: Build
-        run: go build ./...
-
       - name: Cross-architecture build
+        if: matrix.go-version == '1.27.x'
         run: |
-          for arch in amd64 arm64 riscv64 loong64; do
+          for arch in arm64 riscv64 loong64; do
             echo "Building for linux/$arch..."
             GOOS=linux GOARCH=$arch go build ./...
           done
+
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: proofs
+          auto-config: 'false'
+          use-github-cache: 'false'
+          use-mathlib-cache: 'false'
+          build: 'true'
+          leanchecker: 'true'
+          leanchecker-args: '-v Stepping'

@@ -168,7 +168,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-Vous pouvez consulter `Op()` plusieurs fois. Le premier appel à `Resume`, `TryResume` ou `Discard` consomme la suspension. Si vous la réutilisez, `Resume` déclenche une panique et `TryResume` renvoie `ok == false`.
+Vous pouvez consulter `Op()` plusieurs fois. Un seul appel à `Resume`, `TryResume`, `Discard` ou `TryDiscard` peut consommer la suspension. En cas de réutilisation, `Resume` déclenche une panique et `TryResume` renvoie `ok == false`. Utilisez `TryDiscard` si seul l’appelant qui réussit à abandonner la suspension doit signaler l’expiration du délai.
 
 Vérifiez `ok` avant d’interpréter les autres résultats. Ici, l’appelant répond à deux demandes de vidage de tampon en fournissant une erreur `nil` dans les deux cas. Seule la première réponse termine le calcul, car l’appelant a déjà abandonné la seconde suspension.
 
@@ -179,9 +179,10 @@ flush := kont.ExprPerform(Flush{})
 _, live := kont.StepExpr(flush)
 err, next, ok := live.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> true
+fmt.Println(live.TryDiscard()) // false
 
 _, abandoned := kont.StepExpr(flush)
-abandoned.Discard()
+fmt.Println(abandoned.TryDiscard()) // true
 err, next, ok = abandoned.TryResume(nil)
 fmt.Println(err, next, ok) // <nil> <nil> false
 ```
@@ -438,7 +439,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-Si `Discard` consomme la suspension en premier, il libère les cadres de continuation et ignore les rappels en attente, y compris les étapes restantes de `release`. Si le calcul reprend en premier, la fonction de rappel peut encore s’exécuter au retour de `Discard`. L’appelant reste responsable des ressources externes.
+Un abandon réussi libère les cadres de continuation et ignore les rappels en attente, y compris les étapes restantes de `release`. Si `TryDiscard` renvoie `false`, un autre appel a déjà consommé la suspension et son rappel peut encore s’exécuter. Confiez les opérations de nettoyage obligatoires à un responsable indépendant.
 
 ## Mesures de performance
 

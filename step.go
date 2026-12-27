@@ -14,9 +14,9 @@ import "sync/atomic"
 // Share the returned pointer. Copying a pending Suspension lets both copies
 // claim the same continuation.
 //
-// Resume, TryResume, and Discard may compete for the same handle.
+// Resume, TryResume, Discard, and TryDiscard may compete for the same handle.
 // Their total call count on one handle must fit in a uintptr.
-// Only the winner consumes it. A successful resume can yield a new suspension.
+// Only the first claim succeeds. A successful resume can yield a new suspension.
 type Suspension[A any] struct {
 	attempts atomic.Uintptr
 	op       Operation
@@ -41,6 +41,8 @@ func (s *Suspension[A]) Resume(v Resumed) (A, *Suspension[A]) {
 
 // TryResume attempts to advance the computation.
 // Returns (value, suspension, true) on success, or (zero, nil, false) if already used.
+// On false, this call did not deliver v. A previous call may have
+// delivered the same value. Track ownership of resources in v separately.
 func (s *Suspension[A]) TryResume(v Resumed) (A, *Suspension[A], bool) {
 	if !claimOnce(&s.attempts) {
 		var zero A
@@ -68,16 +70,24 @@ func (s *Suspension[A]) resume(v Resumed) (A, *Suspension[A]) {
 }
 
 // Discard consumes a pending suspension without resuming it.
-// Calling Discard on a consumed suspension has no effect.
-// If a concurrent resume wins, its callback may still be running when Discard returns.
+// If a resume already won, its callback may still be running when Discard returns.
+// Use [Suspension.TryDiscard] if the caller needs to know whether it won.
 func (s *Suspension[A]) Discard() {
+	s.TryDiscard()
+}
+
+// TryDiscard reports whether this call claimed the suspension and released
+// its continuation frames without running the pending callbacks. On false,
+// another call won and its callback may still be running.
+// Neither result cancels external work or establishes that it has finished.
+func (s *Suspension[A]) TryDiscard() bool {
 	if !claimOnce(&s.attempts) {
-		return
+		return false
 	}
 	if m := s.cont; m != nil {
 		s.cont = nil
 		discardMarker(m)
-		return
+		return true
 	}
 	f, rest := s.ef, s.rest
 	s.ef, s.rest = nil, nil
@@ -85,6 +95,7 @@ func (s *Suspension[A]) Discard() {
 		releaseEffectFrame(f)
 	}
 	releaseFrameChain(rest)
+	return true
 }
 
 // Step drives a Cont[Resumed, A] computation until it either completes or
