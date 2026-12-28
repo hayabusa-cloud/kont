@@ -11,11 +11,11 @@
 
 ## Présentation
 
-Une opération décrit ce dont un calcul a besoin et sa continuation indique comment utiliser le résultat. Vous pouvez exécuter le même calcul avec un gestionnaire synchrone ou le faire avancer une opération à la fois.
+`kont` est un paquet Go qui sépare les opérations demandées par un calcul du code qui les traite. Une opération décrit ce dont le calcul a besoin. Sa continuation indique comment utiliser la réponse.
 
-Dans l’[exemple de recherche](#schémas-pratiques), le cache indique que le nœud principal est `node-7`, mais ne contient pas son adresse. Une [suspension](agents/drive-effects.md) conserve la requête en attente et sa continuation. Dès que l’adresse arrive, l’appelant peut reprendre le calcul sans répéter la première recherche.
+Dans l’[exemple de recherche](#schémas-pratiques), le cache indique que le nœud principal est `node-7`, mais ne contient pas son adresse. Une [suspension](agents/drive-effects.md) conserve la requête en attente et sa continuation. Dès que l’adresse arrive, l’appelant reprend le calcul sans répéter la première recherche.
 
-`Cont` représente les continuations par des fonctions Go. `Expr` utilise des cadres explicites que `kont` évalue de façon itérative. Les deux représentations partagent les interfaces F-bornées `Op` et `Handler`.
+`Cont` représente les continuations par des fonctions Go. `Expr` utilise des cadres explicites que `kont` évalue de façon itérative. Dans les deux cas, vous pouvez traiter les opérations de façon synchrone ou avancer une opération à la fois.
 
 ### Fondements théoriques
 
@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift et Reset
 
-`Shift` capture la continuation jusqu’à `Reset`. Ici, `k` double son argument, donc `k(1) + k(10)` donne `2 + 20`.
+`Reset` évalue immédiatement son argument et conserve le résultat. `Shift` capture la continuation jusqu’à `Reset`. Ici, `k` double son argument, donc `k(1) + k(10)` donne `2 + 20`.
 
 ```go
 m := kont.Reset[int](
@@ -95,6 +95,32 @@ m := kont.Reset[int](
 	),
 )
 fmt.Println(kont.Run(m)) // 22
+```
+
+### Un gestionnaire personnalisé
+
+Intégrez `kont.Phantom[string]` à `Lookup` pour indiquer que la réponse attendue est une chaîne. Le calcul `size` renvoie un `int`. Si le nom figure dans le cache, `(name, true)` reprend le calcul avec ce nom pour que `Map` en compte les octets. Sinon, `(-1, false)` renvoie immédiatement le résultat final.
+
+```go
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
+}
+primary := kont.Perform(Lookup{Key: "primary"})
+size := kont.Map(primary, func(name string) int { return len(name) })
+
+cache := map[string]string{"primary": "node-7"}
+handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+	name, ok := cache[op.(Lookup).Key]
+	if !ok {
+		return -1, false
+	}
+	return name, true
+})
+
+fmt.Println(kont.Handle(size, handler)) // 6
+delete(cache, "primary")
+fmt.Println(kont.Handle(size, handler)) // -1
 ```
 
 ## Effets standards
@@ -168,7 +194,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-Vous pouvez consulter `Op()` plusieurs fois. Un seul appel à `Resume`, `TryResume`, `Discard` ou `TryDiscard` peut consommer la suspension. En cas de réutilisation, `Resume` déclenche une panique et `TryResume` renvoie `ok == false`. Utilisez `TryDiscard` si seul l’appelant qui réussit à abandonner la suspension doit signaler l’expiration du délai.
+Partagez le pointeur renvoyé. Ne copiez jamais la structure `Suspension`. Vous pouvez consulter `Op()` plusieurs fois. Un seul appel à `Resume`, `TryResume`, `Discard` ou `TryDiscard` peut consommer la suspension. En cas de réutilisation, `Resume` déclenche une panique et `TryResume` renvoie `ok == false`. Utilisez `TryDiscard` si seul l’appelant qui réussit à abandonner la suspension doit signaler l’expiration du délai.
 
 Vérifiez `ok` avant d’interpréter les autres résultats. Ici, l’appelant répond à deux demandes de vidage de tampon en fournissant une erreur `nil` dans les deux cas. Seule la première réponse termine le calcul, car l’appelant a déjà abandonné la seconde suspension.
 
@@ -221,8 +247,7 @@ outcome, state = kont.RunReaderStateError[int, int, string](4, 0, checked)
 fmt.Println(outcome.IsLeft(), state) // true 4
 ```
 
-Tous les exécuteurs composés disposent d'équivalents Expr (`RunStateReaderExpr`, `RunStateErrorExpr`,
-`RunStateWriterExpr`, `RunReaderStateErrorExpr`).
+Tous les exécuteurs composés disposent d’équivalents `Expr` (`RunStateReaderExpr`, `RunStateErrorExpr`, `RunStateWriterExpr`, `RunReaderStateErrorExpr`).
 
 ## Sécurité des ressources
 
@@ -268,6 +293,8 @@ fmt.Println(result.GetLeft()) // short read true
 `Expr` représente les continuations par des cadres. L’évaluateur parcourt les liens entre les cadres intégrés de façon itérative, y compris lors de l’abandon de chaînes imbriquées de `Reify`/`Reflect`. La reprise à travers des ponts imbriqués peut utiliser la pile d’appels de Go. La construction des cadres, les fonctions de rappel, l’encapsulation de valeurs dans des interfaces et un pool vide peuvent entraîner des allocations.
 
 ### Return et Map
+
+Appliqués au résultat de `ExprReturn`, `ExprMap` et `ExprBind` appellent immédiatement la fonction fournie. Ici, la multiplication a lieu avant l’appel à `RunPure`.
 
 ```go
 c := kont.ExprReturn(42)
@@ -439,7 +466,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-Un abandon réussi libère les cadres de continuation et ignore les rappels en attente, y compris les étapes restantes de `release`. Si `TryDiscard` renvoie `false`, un autre appel a déjà consommé la suspension et son rappel peut encore s’exécuter. Confiez les opérations de nettoyage obligatoires à un responsable indépendant.
+Un abandon réussi libère les cadres de continuation et ignore les rappels en attente, y compris les étapes restantes de `release`. Si `TryDiscard` renvoie `false`, un autre appel a déjà consommé la suspension et son rappel peut encore s’exécuter. Confiez les opérations de nettoyage obligatoires à un responsable indépendant. L’abandon d’une suspension n’annule pas les opérations d’E/S externes et n’indique pas quand un tampon peut être réutilisé en toute sécurité.
 
 ## Mesures de performance
 

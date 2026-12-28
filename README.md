@@ -11,11 +11,11 @@
 
 ## Overview
 
-An operation describes what a computation needs, and its continuation describes what to do with the result. You can run the same computation with a synchronous handler or step through it one operation at a time.
+`kont` is a Go package that separates the operations a computation requests from the code that handles them. An operation describes what the computation needs. Its continuation describes what to do with the reply.
 
-In the [lookup example](#practical-recipes), the cache identifies `node-7` as the primary node but has no address for it. A [suspension](agents/drive-effects.md) holds the pending address lookup and its continuation. When the address arrives, the caller can resume the computation without repeating the first lookup.
+In the [lookup example](#practical-recipes), the cache identifies `node-7` as the primary node but has no address for it. A [suspension](agents/drive-effects.md) holds the pending address lookup and its continuation. When the address arrives, the caller resumes the computation without repeating the first lookup.
 
-`Cont` represents continuations as Go functions. `Expr` uses explicit frames that `kont` evaluates iteratively. Both use the F-bounded `Op` and `Handler` interfaces.
+`Cont` represents continuations as Go functions. `Expr` uses explicit frames that `kont` evaluates iteratively. With either representation, you can handle operations synchronously or step through them one at a time.
 
 ### Theoretical Foundations
 
@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift and Reset
 
-`Shift` captures the continuation up to `Reset`. Here `k` doubles its argument, so `k(1) + k(10)` gives `2 + 20`.
+`Reset` evaluates its argument immediately and saves the answer. `Shift` captures the continuation up to `Reset`. Here `k` doubles its argument, so `k(1) + k(10)` gives `2 + 20`.
 
 ```go
 m := kont.Reset[int](
@@ -95,6 +95,32 @@ m := kont.Reset[int](
 	),
 )
 fmt.Println(kont.Run(m)) // 22
+```
+
+### Custom Handler
+
+Embed `kont.Phantom[string]` to declare that `Lookup` expects a string. The computation `size` returns an `int`. On a cache hit, `(name, true)` resumes the computation with the name so `Map` can count its bytes. On a miss, `(-1, false)` returns the final answer immediately.
+
+```go
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
+}
+primary := kont.Perform(Lookup{Key: "primary"})
+size := kont.Map(primary, func(name string) int { return len(name) })
+
+cache := map[string]string{"primary": "node-7"}
+handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+	name, ok := cache[op.(Lookup).Key]
+	if !ok {
+		return -1, false
+	}
+	return name, true
+})
+
+fmt.Println(kont.Handle(size, handler)) // 6
+delete(cache, "primary")
+fmt.Println(kont.Handle(size, handler)) // -1
 ```
 
 ## Standard Effects
@@ -168,7 +194,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-You can inspect `Op()` repeatedly. Only one call to `Resume`, `TryResume`, `Discard` or `TryDiscard` can consume the suspension. On reuse, `Resume` panics and `TryResume` returns `ok == false`. Use `TryDiscard` when only the winner should report a timeout.
+Share the returned pointer. Never copy the `Suspension` struct. You can inspect `Op()` repeatedly. Only one call to `Resume`, `TryResume`, `Discard` or `TryDiscard` can consume the suspension. On reuse, `Resume` panics and `TryResume` returns `ok == false`. Use `TryDiscard` when only the winner should report a timeout.
 
 Check `ok` before interpreting the other results. Both flush requests receive a nil error. Only the first reply completes the computation because the caller has already discarded the second suspension.
 
@@ -221,7 +247,7 @@ outcome, state = kont.RunReaderStateError[int, int, string](4, 0, checked)
 fmt.Println(outcome.IsLeft(), state) // true 4
 ```
 
-All composed runners have Expr equivalents (`RunStateReaderExpr`, `RunStateErrorExpr`, `RunStateWriterExpr`, `RunReaderStateErrorExpr`).
+All composed runners have `Expr` equivalents (`RunStateReaderExpr`, `RunStateErrorExpr`, `RunStateWriterExpr`, `RunReaderStateErrorExpr`).
 
 ## Resource Safety
 
@@ -267,6 +293,8 @@ fmt.Println(result.GetLeft()) // short read true
 `Expr` represents continuations as frames. The evaluator follows built-in frame links iteratively, including when discarding nested `Reify`/`Reflect` chains. Resuming across nested bridges can use the Go call stack. Frame construction, callbacks, boxing, and pool misses can allocate.
 
 ### Return and Map
+
+With `ExprReturn` as input, `ExprMap` and `ExprBind` call the supplied function immediately. Here the multiplication happens before the call to `RunPure`.
 
 ```go
 c := kont.ExprReturn(42)
@@ -438,7 +466,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-A winning discard releases the continuation frames and skips the remaining callbacks, including any pending steps in `release`. If `TryDiscard` returns `false`, another caller won and its callback may still be running. Keep an independent owner for cleanup that must finish.
+A winning discard releases the continuation frames and skips the remaining callbacks, including any pending steps in `release`. If `TryDiscard` returns `false`, another caller won and its callback may still be running. Keep an independent owner for cleanup that must finish. Discarding a suspension neither cancels external I/O nor tells you when a buffer is safe to reuse.
 
 ## Benchmarks
 

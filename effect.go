@@ -14,23 +14,16 @@ func unhandledEffect(handler string) {
 	panic("kont: unhandled effect in " + handler)
 }
 
-// Operation is the interface for effect operations in handler dispatch.
-// All values passed as the op parameter to Handler.Dispatch implement this interface.
+// Operation carries a request to a [Handler] or [Suspension.Op].
+// A handler can use a type switch to select the appropriate reply.
 type Operation any
 
-// Resumed is the interface for values flowing through effect suspension and resumption.
-// Effectful computations use Cont[Resumed, A] as their continuation type.
-// Handler resume callbacks accept and return Resumed.
+// Resumed carries an operation's reply or a handler's final answer.
+// The two values can have different types. See [HandleFunc].
 type Resumed any
 
-// Op is the F-bounded interface for effect operations.
-// Each effect defines concrete types implementing Op with the appropriate
-// result type parameter. The self-referencing constraint gives the compiler
-// knowledge of both the concrete operation type and its result type.
-//
-// Example:
-//
-//	type Ask[E any] struct{ kont.Phantom[E] }
+// Op is the F-bounded constraint relating operation O to its reply type A.
+// [Perform] and [ExprPerform] infer A from the signature of OpResult.
 type Op[O Op[O, A], A any] interface {
 	OpResult() A // phantom type marker for result
 }
@@ -45,15 +38,12 @@ type Op[O Op[O, A], A any] interface {
 //	// Ask[E] satisfies Op[Ask[E], E] via promoted OpResult() E
 type Phantom[A any] struct{}
 
-// OpResult implements the phantom type marker for [Op].
+// OpResult declares the operation's reply type for [Op]. Calling it panics.
 func (Phantom[A]) OpResult() A { panic("phantom") }
 
-// Handler is the F-bounded interface for effect handlers.
-// The self-referencing constraint H Handler[H, R] gives the compiler
-// knowledge of the concrete handler type at compile time.
-//
-// The Dispatch method returns (resumeValue, true) to continue the computation,
-// or (finalResult, false) to short-circuit and return immediately.
+// Handler is the F-bounded constraint for a handler H with final answer type R.
+// Dispatch returns (reply, true) to resume the pending operation or
+// (answer, false) to finish the computation with an answer of type R.
 type Handler[H Handler[H, R], R any] interface {
 	Dispatch(op Operation) (Resumed, bool)
 }
@@ -68,23 +58,9 @@ func (h *handlerFunc[R]) Dispatch(op Operation) (Resumed, bool) {
 	return h.f(op)
 }
 
-// HandleFunc creates a handler from a dispatch function.
-// The function receives each effect operation and returns (resumeValue, true)
-// to continue the computation, or (finalResult, false) to short-circuit.
-//
-// Example:
-//
-//	HandleFunc[int](func(op Operation) (Resumed, bool) {
-//	    switch e := op.(type) {
-//	    case Ask[int]:
-//	        return 42, true  // resume with value
-//	    case Tell[int]:
-//	        fmt.Println(e.Value)
-//	        return struct{}{}, true
-//	    default:
-//	        panic("kont: unhandled effect")
-//	    }
-//	})
+// HandleFunc creates a handler for [Handle] or [HandleExpr].
+// Return (reply, true) to resume with the value the operation expects.
+// Return (answer, false) to skip the continuation and finish with a result of type R.
 func HandleFunc[R any](f func(op Operation) (Resumed, bool)) *handlerFunc[R] {
 	return &handlerFunc[R]{f: f}
 }
@@ -97,9 +73,8 @@ func effectMarkerResume[A any](m *genericMarker, v Resumed) Resumed {
 	return k(operandValue[A](v))
 }
 
-// Perform triggers an effect operation and suspends the computation.
-// The handler receives the operation via [Handler.Dispatch] and provides
-// a resume value, or short-circuits with a final result.
+// Perform builds a computation that requests op when run.
+// [Handle] dispatches op to its handler. [Step] exposes it as a [Suspension].
 func Perform[O Op[O, A], A any](op O) Cont[Resumed, A] {
 	resume := effectMarkerResume[A]
 	return func(k func(A) Resumed) Resumed {
@@ -157,19 +132,9 @@ func newPerformFrame[O any](op O) Frame {
 	return storedOp{op: op}
 }
 
-// Handle runs a computation with an F-bounded effect handler.
-// The handler intercepts effect operations and determines how to resume.
-//
-// Example:
-//
-//	result := Handle(computation, HandleFunc[int](func(op Operation) (Resumed, bool) {
-//	    switch op.(type) {
-//	    case Ask[int]:
-//	        return 42, true
-//	    default:
-//	        panic("kont: unhandled effect")
-//	    }
-//	}))
+// Handle runs m synchronously, dispatching each operation to h.
+// It returns when m completes or h supplies a final answer.
+// Use [Step] if a reply can arrive later.
 func Handle[H Handler[H, R], R any](m Cont[Resumed, R], h H) R {
 	result, _ := handleDispatch[H, R](m(toResumed[R]), h)
 	return valueOrZero[R](result)

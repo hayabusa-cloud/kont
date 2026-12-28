@@ -9,7 +9,11 @@ type WriterContext[W any] struct {
 	Output *[]W
 }
 
-// ErrorContext holds the state needed for Error effect dispatch.
+// ErrorContext carries an error raised by an operation's DispatchError method.
+// In kont's error runners, setting HasErr stops the computation with [Left]
+// of Err, even when Err is zero. Otherwise DispatchError follows [Handler]
+// conventions. Return (reply, true) to resume or (answer, false) to finish
+// with the runner's [Either]. A nil terminal answer yields the zero Either.
 type ErrorContext[E any] struct {
 	Err    E
 	HasErr bool

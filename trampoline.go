@@ -279,7 +279,8 @@ func (f mapFunc[A, B]) runMaps(v Erased, rest Frame) (Erased, Frame) {
 	}
 }
 
-// ExprBind links computation m to function f.
+// ExprBind passes the result of m to f. If m already holds a [ReturnFrame],
+// as with [ExprReturn], ExprBind calls f immediately.
 func ExprBind[A, B any](m Expr[A], f func(A) Expr[B]) Expr[B] {
 	if _, ok := m.Frame.(ReturnFrame); ok {
 		return f(m.Value)
@@ -287,7 +288,8 @@ func ExprBind[A, B any](m Expr[A], f func(A) Expr[B]) Expr[B] {
 	return appendExpr[A, B](m, bindFunc[A, B](f), true)
 }
 
-// ExprMap transforms the result of computation m with f.
+// ExprMap transforms the result of m with f. If m already holds a [ReturnFrame],
+// as with [ExprReturn], ExprMap calls f immediately.
 func ExprMap[A, B any](m Expr[A], f func(A) B) Expr[B] {
 	if _, ok := m.Frame.(ReturnFrame); ok {
 		return ExprReturn(f(m.Value))
@@ -295,7 +297,7 @@ func ExprMap[A, B any](m Expr[A], f func(A) B) Expr[B] {
 	return appendExpr[A, B](m, mapFunc[A, B](f), true)
 }
 
-// ExprThen creates a then frame sequencing m before n (discarding m's result).
+// ExprThen sequences m before n and discards the result of m.
 func ExprThen[A, B any](m Expr[A], n Expr[B]) Expr[B] {
 	if _, ok := m.Frame.(ReturnFrame); ok {
 		// Optimization: if m is already completed, just return n

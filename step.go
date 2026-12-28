@@ -98,17 +98,11 @@ func (s *Suspension[A]) TryDiscard() bool {
 	return true
 }
 
-// Step drives a Cont[Resumed, A] computation until it either completes or
-// suspends on an effect operation.
-// Returns (value, nil) if the computation completed, or (zero, suspension) if pending.
+// Step runs m until it returns a value or requests an operation.
+// It returns (value, nil) on completion or (zero, pending) at an operation.
 //
-// Example:
-//
-//	result, susp := Step(computation)
-//	for susp != nil {
-//	    v := handleOp(susp.Op())
-//	    result, susp = susp.Resume(v)
-//	}
+// Keep the pending [Suspension] until the reply arrives, then call
+// [Suspension.Resume] on it. Calling Step on m again can repeat earlier effects.
 func Step[A any](m Cont[Resumed, A]) (A, *Suspension[A]) {
 	result := m(toResumed[A])
 	return classifyResumed[A](result)
@@ -131,9 +125,8 @@ func classifyResumed[A any](result Resumed) (A, *Suspension[A]) {
 	return result.(A), nil
 }
 
-// StepExpr drives an Expr[A] computation until it either completes or
-// suspends on an effect operation.
-// Returns (value, nil) if the computation completed, or (zero, suspension) if pending.
+// StepExpr runs an expression up to the next operation or return.
+// It follows the same result and suspension conventions as [Step].
 func StepExpr[A any](m Expr[A]) (A, *Suspension[A]) {
 	switch f := m.Frame.(type) {
 	case ReturnFrame:
