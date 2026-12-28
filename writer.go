@@ -107,12 +107,15 @@ func (h writerHandler[W, R]) Dispatch(op Operation) (Resumed, bool) {
 	return nil, false
 }
 
-// WriterHandler creates a handler for Writer effects.
-// Returns a concrete handler and a function to retrieve accumulated output.
+// WriterHandler returns a handler and a function that reads the accumulated output.
+// The returned slice shares its elements with the writer. Its capacity equals
+// its length, so appending to the full slice preserves later writes.
 func WriterHandler[W, R any]() (*writerHandler[W, R], func() []W) {
 	var output []W
 	ctx := &WriterContext[W]{Output: &output}
-	return &writerHandler[W, R]{ctx: ctx}, func() []W { return output }
+	return &writerHandler[W, R]{ctx: ctx}, func() []W {
+		return output[:len(output):len(output)]
+	}
 }
 
 // RunWriter runs a writer computation and returns both result and output.

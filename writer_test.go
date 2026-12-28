@@ -11,6 +11,26 @@ import (
 	"code.hybscloud.com/kont"
 )
 
+type reserveWriter int
+
+func (n reserveWriter) DispatchWriter(ctx *kont.WriterContext[int]) (kont.Resumed, bool) {
+	*ctx.Output = slices.Grow(*ctx.Output, int(n))
+	return struct{}{}, true
+}
+
+func TestWriterHandlerAppendToEarlierOutput(t *testing.T) {
+	h, output := kont.WriterHandler[int, struct{}]()
+	h.Dispatch(reserveWriter(2))
+	h.Dispatch(kont.Tell[int]{Value: 1})
+	prefix := output()
+	h.Dispatch(kont.Tell[int]{Value: 2})
+
+	local := append(prefix, 3)
+	if !slices.Equal(local, []int{1, 3}) || !slices.Equal(output(), []int{1, 2}) {
+		t.Errorf("local = %v, writer = %v, want [1 3] and [1 2]", local, output())
+	}
+}
+
 func TestWriterTell(t *testing.T) {
 	comp := kont.TellWriter("hello", kont.TellWriter("world", kont.Pure(42)))
 
