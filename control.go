@@ -14,11 +14,18 @@ func Shift[R, A any](f func(k func(A) R) R) Cont[R, A] {
 	return Cont[R, A](f)
 }
 
-// Reset establishes a delimiter for Shift.
-// Continuations captured by Shift stop at the nearest enclosing Reset.
-// Reset runs m immediately with the identity continuation. Each run of the
+// Reset establishes a delimiter for [Shift] in a pure computation.
+// It runs m immediately with the identity continuation. Each run of the
 // returned computation passes the saved answer to its final continuation.
-// In Reset[R](m), R is the answer type of the enclosing computation.
+// R is the answer type of the enclosing computation.
+//
+// Reset panics if m yields an unhandled operation. For an [Eff] that can
+// suspend, use Reflect(Reify(m)). A pending [Reify] capture can be run once.
 func Reset[R, A any](m Cont[A, A]) Cont[R, A] {
-	return Return[R, A](Run(m))
+	// Keep the identity call and result closure small enough to inline.
+	answer := m(identity[A])
+	if _, pending := Resumed(answer).(*genericMarker); pending {
+		panic("kont: unhandled effect in Reset")
+	}
+	return func(k func(A) R) R { return k(answer) }
 }

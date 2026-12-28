@@ -10,6 +10,21 @@ import (
 	"code.hybscloud.com/kont"
 )
 
+func TestResetAllocations(t *testing.T) {
+	if testing.CoverMode() != "" {
+		t.Skip("coverage counters prevent inlining Reset")
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		m := kont.Reset[int](kont.Return[int](42))
+		if kont.Run(m) != 42 || kont.Run(m) != 42 {
+			t.Fatal("Reset changed the saved answer")
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("constructing and replaying Reset allocated %g times per run", allocs)
+	}
+}
+
 func TestTryDiscardAllocations(t *testing.T) {
 	// Measure the claims separately from allocating the handles. AllocsPerRun
 	// also executes one warm-up iteration.

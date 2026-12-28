@@ -15,6 +15,8 @@ For a fresh algebraic computation evaluated at the same point, `Step(m)` and `St
 
 The model starts at a host return or operation, with bare nil already decoded to the answer type’s zero value. The host supplies callbacks that reach the next observed boundary and replies of the declared type. The bind law attaches the continuation **after** observing the source. A raw [`Cont`](../bridge.go) given a continuation directly may skip it, invoke it repeatedly or inspect its answer. Such a computation can change behavior under `Reflect(Reify(m))`.
 
+[`Reset`](../control.go) accepts only the reusable answer case. It rejects a pending operation before returning a computation. For an effectful delimiter, `Reflect(Reify(m))` combines single ownership of the capture with the bind law. Only the final answer reaches the outer continuation. [Control tests](../control_test.go)
+
 Callers share the returned pointer. Total attempts on one handle fit in a `uintptr`. Winning the claim, finishing a callback and retiring external I/O are separate events. The owner law assumes its state advances only on its own events. It gives no guarantee that those events arrive. Cleanup stored solely in a pending callback can be skipped.
 
 Lean checks the transition model. The [Go trace tests](../stepping_laws_test.go) exercise direct stepping, reification and reflection for every script of up to five decisions over two typed replies, wait and discard. A separate test holds the winning callback open while another caller tries to discard. The mapping from Go to the model is reviewed by hand.
