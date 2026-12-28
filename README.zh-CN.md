@@ -11,11 +11,11 @@
 
 ## 概述
 
-操作描述计算需要什么，续体描述拿到结果后如何继续。调用方既可以用同步处理器运行整个计算，也可以一次处理一个操作，逐步推进计算。
+`kont` 是一个 Go 包，用于将计算所请求的操作与处理这些操作的代码分开。操作描述计算需要什么，续体则描述收到回复后如何继续计算。
 
 在[查询示例](#实用范式)中，缓存里有主节点的名称 `node-7`，但没有它的地址。[挂起句柄](agents/drive-effects.md)保存了待完成的地址查询及其续体。收到地址后，调用方可以从这里继续执行，无需再次查询主节点名称。
 
-`Cont` 用 Go 函数表示续体。`Expr` 用显式帧表示续体，由 `kont` 迭代求值。两者共用 `Op` 和 `Handler` 这两个 F 有界接口。
+`Cont` 用 Go 函数表示续体。`Expr` 用显式帧表示续体，由 `kont` 迭代求值。无论采用哪种表示，调用方既可以用同步处理器运行整个计算，也可以一次处理一个操作，逐步推进计算。
 
 ### 理论基础
 
@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift 和 Reset
 
-`Shift` 捕获到 `Reset` 为止的续体。这里 `k` 将参数乘以 2，所以 `k(1) + k(10)` 等于 `2 + 20`。
+`Reset` 立即对参数求值并保存结果。`Shift` 捕获到 `Reset` 为止的续体。这里 `k` 将参数乘以 2，所以 `k(1) + k(10)` 等于 `2 + 20`。
 
 ```go
 m := kont.Reset[int](
@@ -95,6 +95,32 @@ m := kont.Reset[int](
 	),
 )
 fmt.Println(kont.Run(m)) // 22
+```
+
+### 自定义处理器
+
+在 `Lookup` 中嵌入 `kont.Phantom[string]`，声明回复类型为 `string`。`size` 的最终结果是 `int`。缓存命中时，处理器返回 `(name, true)`，将名称交给 `Map` 计算字节数。缓存未命中时，处理器返回 `(-1, false)`，直接给出最终结果。
+
+```go
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
+}
+primary := kont.Perform(Lookup{Key: "primary"})
+size := kont.Map(primary, func(name string) int { return len(name) })
+
+cache := map[string]string{"primary": "node-7"}
+handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+	name, ok := cache[op.(Lookup).Key]
+	if !ok {
+		return -1, false
+	}
+	return name, true
+})
+
+fmt.Println(kont.Handle(size, handler)) // 6
+delete(cache, "primary")
+fmt.Println(kont.Handle(size, handler)) // -1
 ```
 
 ## 标准效果
@@ -168,7 +194,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-可以反复调用 `Op()` 查看待处理的操作。`Resume`、`TryResume`、`Discard` 和 `TryDiscard` 中只有一次调用能消耗该挂起句柄。此后再调用 `Resume` 会触发 panic，调用 `TryResume` 则返回 `ok == false`。如果只有成功放弃该句柄的调用方才能报告超时，请使用 `TryDiscard`。
+请共享返回的指针，切勿复制 `Suspension` 结构体。可以反复调用 `Op()` 查看待处理的操作。`Resume`、`TryResume`、`Discard` 和 `TryDiscard` 中只有一次调用能消耗该挂起句柄。此后再调用 `Resume` 会触发 panic，调用 `TryResume` 则返回 `ok == false`。如果只有成功放弃该句柄的调用方才能报告超时，请使用 `TryDiscard`。
 
 先检查 `ok`，再看其余返回值。下面两次请求刷新缓冲区，调用方都以 `nil` 表示没有错误。只有第一次回复使计算完成，因为调用方在第二次回复到达前已丢弃对应的挂起句柄。
 
@@ -221,7 +247,7 @@ outcome, state = kont.RunReaderStateError[int, int, string](4, 0, checked)
 fmt.Println(outcome.IsLeft(), state) // true 4
 ```
 
-所有复合运行器都有 Expr 版本（`RunStateReaderExpr`、`RunStateErrorExpr`、`RunStateWriterExpr`、`RunReaderStateErrorExpr`）。
+所有复合运行器都有 `Expr` 版本（`RunStateReaderExpr`、`RunStateErrorExpr`、`RunStateWriterExpr`、`RunReaderStateErrorExpr`）。
 
 ## 资源安全
 
@@ -267,6 +293,8 @@ fmt.Println(result.GetLeft()) // short read true
 `Expr` 用帧表示续体。求值器以迭代方式遍历内置帧之间的链接，丢弃嵌套的 `Reify`/`Reflect` 链时也是如此。跨越嵌套桥接层恢复执行时，Go 调用栈可能增长。构建帧、执行回调、将值装箱或未命中对象池时，都可能发生堆分配。
 
 ### Return 和 Map
+
+对 `ExprReturn` 的结果调用 `ExprMap` 或 `ExprBind` 时，传入的函数会立即执行。在这个示例中，乘法在调用 `RunPure` 之前就已完成。
 
 ```go
 c := kont.ExprReturn(42)
@@ -438,7 +466,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-成功放弃挂起句柄会释放续体帧并跳过剩余的回调，包括 `release` 中尚未执行的步骤。如果 `TryDiscard` 返回 `false`，说明另一次调用已消耗该句柄，其回调可能仍在运行。必须完成的清理工作应由独立的所有者负责。
+成功放弃挂起句柄会释放续体帧并跳过剩余的回调，包括 `release` 中尚未执行的步骤。如果 `TryDiscard` 返回 `false`，说明另一次调用已消耗该句柄，其回调可能仍在运行。必须完成的清理工作应由独立的所有者负责。丢弃挂起句柄既不会取消外部 I/O，也无法据此判断何时可以安全地复用缓冲区。
 
 ## 基准测试
 

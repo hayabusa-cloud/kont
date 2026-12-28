@@ -11,11 +11,11 @@
 
 ## 概要
 
-操作は計算に必要な処理を表し、継続はその結果を受け取った後の処理を表します。同じ計算を同期ハンドラで実行することも、呼び出し側で一つずつ操作を処理しながら進めることもできます。
+`kont` は、計算が要求する操作と、その操作を処理するコードを分けて記述できる Go パッケージです。操作は計算に必要な処理を表し、継続は応答を受け取った後に何をするかを表します。
 
 [検索の例](#実用レシピ)では、キャッシュからプライマリノードの名前が `node-7` だとわかりますが、アドレスは見つかりません。[サスペンション](agents/drive-effects.md)は、応答待ちのアドレス検索とその継続を保持します。アドレスが届くと、呼び出し側は最初の検索を繰り返さずに計算を再開できます。
 
-`Cont` は継続を Go の関数で表します。`Expr` は継続を明示的なフレームで表し、`kont` がそれらを反復的に評価します。どちらも共通の F 有界インターフェース `Op` と `Handler` を使います。
+`Cont` は継続を Go の関数で表します。`Expr` は継続を明示的なフレームで表し、`kont` がそれらを反復的に評価します。どちらの表現でも、同期ハンドラで計算を実行することも、操作を一つずつ処理しながら計算を進めることもできます。
 
 ### 理論的基盤
 
@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift と Reset
 
-`Shift` は `Reset` までの継続を捕捉します。ここでは `k` が引数を 2 倍にするため、`k(1) + k(10)` は `2 + 20` になります。
+`Reset` は引数をその場で評価し、結果を保存します。`Shift` は `Reset` までの継続を捕捉します。ここでは `k` が引数を 2 倍にするため、`k(1) + k(10)` は `2 + 20` になります。
 
 ```go
 m := kont.Reset[int](
@@ -95,6 +95,32 @@ m := kont.Reset[int](
 	),
 )
 fmt.Println(kont.Run(m)) // 22
+```
+
+### 独自のハンドラ
+
+`Lookup` に `kont.Phantom[string]` を埋め込むと、応答の型を `string` と宣言できます。`size` の計算結果は `int` 型です。キャッシュに名前があれば、`(name, true)` で計算を再開し、`Map` で名前のバイト数を求めます。見つからなければ、`(-1, false)` で最終結果をすぐに返します。
+
+```go
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
+}
+primary := kont.Perform(Lookup{Key: "primary"})
+size := kont.Map(primary, func(name string) int { return len(name) })
+
+cache := map[string]string{"primary": "node-7"}
+handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+	name, ok := cache[op.(Lookup).Key]
+	if !ok {
+		return -1, false
+	}
+	return name, true
+})
+
+fmt.Println(kont.Handle(size, handler)) // 6
+delete(cache, "primary")
+fmt.Println(kont.Handle(size, handler)) // -1
 ```
 
 ## 標準エフェクト
@@ -168,7 +194,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-`Op()` で保留中の操作を何度でも確認できます。`Resume`、`TryResume`、`Discard`、`TryDiscard` のうち、サスペンションを消費できるのは最初の 1 回だけです。消費後に `Resume` を呼ぶとパニックが発生し、`TryResume` は `ok == false` を返します。破棄に成功した呼び出し側だけがタイムアウトを通知する場合は、`TryDiscard` を使います。
+返されたポインタを共有し、`Suspension` 構造体はコピーしないでください。`Op()` で保留中の操作を何度でも確認できます。`Resume`、`TryResume`、`Discard`、`TryDiscard` のうち、サスペンションを消費できるのは最初の 1 回だけです。消費後に `Resume` を呼ぶとパニックが発生し、`TryResume` は `ok == false` を返します。破棄に成功した呼び出し側だけがタイムアウトを通知する場合は、`TryDiscard` を使います。
 
 ほかの戻り値を使う前に `ok` を確認します。次の例では、2 回のフラッシュ要求に対して、どちらもエラーなしを表す `nil` を返します。2 回目は応答が届く前に呼び出し側がサスペンションを破棄したため、計算が完了するのは 1 回目だけです。
 
@@ -221,7 +247,7 @@ outcome, state = kont.RunReaderStateError[int, int, string](4, 0, checked)
 fmt.Println(outcome.IsLeft(), state) // true 4
 ```
 
-すべての複合ランナーには Expr 版があります（`RunStateReaderExpr`、`RunStateErrorExpr`、`RunStateWriterExpr`、`RunReaderStateErrorExpr`）。
+すべての複合ランナーには `Expr` 版があります（`RunStateReaderExpr`、`RunStateErrorExpr`、`RunStateWriterExpr`、`RunReaderStateErrorExpr`）。
 
 ## リソース安全性
 
@@ -267,6 +293,8 @@ fmt.Println(result.GetLeft()) // short read true
 `Expr` は継続をフレームで表現します。評価器は組み込みフレームのリンクを反復処理し、入れ子の `Reify`/`Reflect` チェーンを破棄する場合も同様に処理します。入れ子のブリッジをまたいで再開すると、Go のコールスタックが深くなることがあります。フレームの構築、コールバック、値のボックス化、プールミスではヒープ割り当てが発生する場合があります。
 
 ### Return と Map
+
+`ExprReturn` の結果に `ExprMap` や `ExprBind` を適用すると、指定した関数がその場で呼ばれます。この例では、`RunPure` を呼ぶ前に乗算が行われます。
 
 ```go
 c := kont.ExprReturn(42)
@@ -438,7 +466,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-サスペンションの破棄に成功すると、継続フレームが解放され、`release` の残りの処理を含む未実行のコールバックは呼び出されません。`TryDiscard` が `false` を返す場合、別の呼び出しがすでにサスペンションを消費しており、コールバックがまだ実行中のことがあります。必ず完了させる必要がある後処理は、継続とは独立して管理してください。
+サスペンションの破棄に成功すると、継続フレームが解放され、`release` の残りの処理を含む未実行のコールバックは呼び出されません。`TryDiscard` が `false` を返す場合、別の呼び出しがすでにサスペンションを消費しており、コールバックがまだ実行中のことがあります。必ず完了させる必要がある後処理は、継続とは独立して管理してください。サスペンションを破棄しても、外部の I/O はキャンセルされず、バッファを安全に再利用できる時点もわかりません。
 
 ## ベンチマーク
 

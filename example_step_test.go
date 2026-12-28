@@ -10,6 +10,54 @@ import (
 	"code.hybscloud.com/kont"
 )
 
+// One handler answers Ask with an int and acknowledges Tell with struct{}.
+func ExampleHandle() {
+	work := kont.AskReader(func(n int) kont.Eff[int] {
+		return kont.TellWriter(n, kont.Pure(n*2))
+	})
+	handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+		switch req := op.(type) {
+		case kont.Ask[int]:
+			return 21, true
+		case kont.Tell[int]:
+			fmt.Println("received", req.Value)
+			return struct{}{}, true
+		default:
+			panic("unexpected operation")
+		}
+	})
+	fmt.Println(kont.Handle(work, handler))
+	// Output:
+	// received 21
+	// 42
+}
+
+// A cache hit supplies a string to Map. A miss returns the final int directly.
+func ExampleHandleFunc() {
+	type Lookup struct {
+		kont.Phantom[string]
+		Key string
+	}
+	primary := kont.Perform(Lookup{Key: "primary"})
+	size := kont.Map(primary, func(name string) int { return len(name) })
+
+	cache := map[string]string{"primary": "node-7"}
+	handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+		name, ok := cache[op.(Lookup).Key]
+		if !ok {
+			return -1, false
+		}
+		return name, true
+	})
+
+	fmt.Println(kont.Handle(size, handler))
+	delete(cache, "primary")
+	fmt.Println(kont.Handle(size, handler))
+	// Output:
+	// 6
+	// -1
+}
+
 // Look up the primary node, then use its name to look up its address.
 func ExampleStep() {
 	type Lookup struct {
@@ -36,6 +84,30 @@ func ExampleStep() {
 	// node-7
 	// false
 	// 192.0.2.7 true
+}
+
+// Give each turn one write. The next turn picks up the pending body
+// without writing the header again.
+func ExampleStepIndex() {
+	work := kont.TellWriter("header", kont.TellWriter("body", kont.Pure("done")))
+	result, pending := kont.Step(work)
+	turn := func(credit kont.StepIndex) {
+		for pending != nil && !credit.IsZero() {
+			fmt.Println("write", pending.Op().(kont.Tell[string]).Value)
+			result, pending = pending.Resume(struct{}{})
+			credit = credit.MustPrev()
+		}
+	}
+
+	turn(1)
+	fmt.Println("pending", pending.Op().(kont.Tell[string]).Value)
+	turn(1)
+	fmt.Println(result, pending == nil)
+	// Output:
+	// write header
+	// pending body
+	// write body
+	// done true
 }
 
 // Check ok before interpreting a nil error as a successful flush.

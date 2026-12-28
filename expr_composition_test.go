@@ -13,6 +13,29 @@ import (
 
 type exprPair struct{ x, y int }
 
+func TestExprReturnRunsMapAndBindAtConstruction(t *testing.T) {
+	var maps, binds int
+	m := kont.ExprMap(kont.ExprReturn(3), func(n int) int {
+		maps++
+		return n * 2
+	})
+	if maps != 1 {
+		t.Fatalf("map calls after ExprMap = %d, want 1", maps)
+	}
+	bound := kont.ExprBind(m, func(n int) kont.Expr[string] {
+		binds++
+		return kont.ExprReturn(strconv.Itoa(n))
+	})
+	if binds != 1 {
+		t.Fatalf("bind calls after ExprBind = %d, want 1", binds)
+	}
+	for range 2 {
+		if got := kont.RunPure(bound); got != "6" || maps != 1 || binds != 1 {
+			t.Fatalf("got %q after %d map and %d bind calls, want 6 after one of each", got, maps, binds)
+		}
+	}
+}
+
 func TestExprReturnWideAllocations(t *testing.T) {
 	m := kont.ExprReturn(exprPair{1025, 2049})
 	h := kont.HandleFunc[exprPair](func(kont.Operation) (kont.Resumed, bool) { panic("unexpected effect") })

@@ -64,17 +64,7 @@ func (h *stateErrorHandler[S, E, A]) Dispatch(op Operation) (Resumed, bool) {
 	}); ok {
 		return sop.DispatchState(h.state)
 	}
-	if eop, ok := op.(interface {
-		DispatchError(ctx *ErrorContext[E]) (Resumed, bool)
-	}); ok {
-		v, _ := eop.DispatchError(h.ctx)
-		if h.ctx.HasErr {
-			return Left[E, A](h.ctx.Err), false
-		}
-		return v, true
-	}
-	unhandledEffect("StateErrorHandler")
-	return nil, false
+	return dispatchError[A](op, h.ctx, "StateErrorHandler")
 }
 
 // RunStateError runs a computation with both State and Error effects.
@@ -177,17 +167,7 @@ func (h *readerStateErrorHandler[Env, S, Err, A]) Dispatch(op Operation) (Resume
 	}); ok {
 		return sop.DispatchState(h.state)
 	}
-	if eop, ok := op.(interface {
-		DispatchError(ctx *ErrorContext[Err]) (Resumed, bool)
-	}); ok {
-		v, _ := eop.DispatchError(h.ctx)
-		if h.ctx.HasErr {
-			return Left[Err, A](h.ctx.Err), false
-		}
-		return v, true
-	}
-	unhandledEffect("ReaderStateErrorHandler")
-	return nil, false
+	return dispatchError[A](op, h.ctx, "ReaderStateErrorHandler")
 }
 
 // RunReaderStateError runs a computation with Reader, State, and Error effects.

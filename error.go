@@ -79,35 +79,32 @@ func ExprThrowError[E, A any](err E) Expr[A] {
 	return ExprSuspend[A](newPerformFrame(Throw[E]{Err: err}))
 }
 
-// errorHandler implements Handler for zero-allocation error handling.
 type errorHandler[E, A any] struct {
 	ctx *ErrorContext[E]
 }
 
-// Dispatch implements Handler for error handling.
-// Dispatches via structural interface assertion, then checks ctx.HasErr
-// to determine whether to short-circuit with Left.
 func (h *errorHandler[E, A]) Dispatch(op Operation) (Resumed, bool) {
-	if eop, ok := op.(interface {
-		DispatchError(ctx *ErrorContext[E]) (Resumed, bool)
-	}); ok {
-		v, _ := eop.DispatchError(h.ctx)
-		if h.ctx.HasErr {
-			return Left[E, A](h.ctx.Err), false
-		}
-		return v, true
-	}
-	unhandledEffect("ErrorHandler")
-	return nil, false
+	return dispatchError[A](op, h.ctx, "ErrorHandler")
 }
 
-// rightCont is the identity continuation for error runners.
-// Named generic function produces a static function value per type instantiation,
-// avoiding the heap allocation that anonymous closures incur.
+func dispatchError[A, E any](op Operation, ctx *ErrorContext[E], handler string) (Resumed, bool) {
+	eop, ok := op.(interface {
+		DispatchError(ctx *ErrorContext[E]) (Resumed, bool)
+	})
+	if !ok {
+		unhandledEffect(handler)
+	}
+	v, resume := eop.DispatchError(ctx)
+	if ctx.HasErr {
+		return Left[E, A](ctx.Err), false
+	}
+	return v, resume
+}
+
+// rightCont wraps a normal return in Right before it reaches the dispatch loop.
 func rightCont[E, A any](a A) Resumed { return Right[E, A](a) }
 
-// RunErrorExpr runs an Expr that may throw errors, returning Either.
-// Handles Throw and Catch. Catch runs body with error-only handler internally.
+// RunErrorExpr is the [Expr] counterpart of [RunError].
 // A bare nil completion yields Right of the zero value of A.
 func RunErrorExpr[E, A any](m Expr[A]) Either[E, A] {
 	if _, done := m.Frame.(ReturnFrame); done {
@@ -186,8 +183,9 @@ func MatchEither[E, A, T any](e Either[E, A], onLeft func(E) T, onRight func(A) 
 	return onLeft(e.left)
 }
 
-// RunError runs an error-capable computation and returns Either.
-// A bare nil completion yields Right of the zero value of A.
+// RunError handles [Throw] and [Catch]. It returns [Right] on normal
+// completion and [Left] on an uncaught error. A bare nil completion yields
+// Right of the zero value of A. For custom operations, see [ErrorContext].
 func RunError[E, A any](m Cont[Resumed, A]) Either[E, A] {
 	var ctx ErrorContext[E]
 	h := &errorHandler[E, A]{ctx: &ctx}

@@ -11,11 +11,11 @@
 
 ## Descripción general
 
-Una operación describe lo que necesita un cálculo y su continuación indica qué hacer con el resultado. Puede ejecutar el mismo cálculo con un manejador síncrono o avanzar paso a paso, una operación cada vez.
+`kont` es un paquete de Go que separa las operaciones que solicita un cálculo del código que las atiende. Una operación describe lo que necesita el cálculo. Su continuación indica qué hacer con la respuesta.
 
-En el [ejemplo de búsqueda](#patrones-prácticos), la caché identifica a `node-7` como nodo principal, pero no contiene su dirección. Una [suspensión](agents/drive-effects.md) conserva la consulta pendiente y su continuación. Cuando llega la dirección, el llamador puede reanudar el cálculo sin repetir la primera consulta.
+En el [ejemplo de búsqueda](#patrones-prácticos), la caché identifica a `node-7` como nodo principal, pero no contiene su dirección. Una [suspensión](agents/drive-effects.md) conserva la consulta pendiente y su continuación. Cuando llega la dirección, el llamador reanuda el cálculo sin repetir la primera consulta.
 
-`Cont` representa las continuaciones mediante funciones de Go. `Expr` utiliza marcos explícitos que `kont` evalúa de forma iterativa. Ambas representaciones comparten las interfaces F-acotadas `Op` y `Handler`.
+`Cont` representa las continuaciones mediante funciones de Go. `Expr` utiliza marcos explícitos que `kont` evalúa de forma iterativa. Con ambas representaciones puede atender las operaciones de forma síncrona o avanzar una operación a la vez.
 
 ### Fundamentos teóricos
 
@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift y Reset
 
-`Shift` captura la continuación hasta `Reset`. Aquí `k` duplica su argumento, por lo que `k(1) + k(10)` equivale a `2 + 20`.
+`Reset` evalúa su argumento de inmediato y guarda el resultado. `Shift` captura la continuación hasta `Reset`. Aquí `k` duplica su argumento, por lo que `k(1) + k(10)` equivale a `2 + 20`.
 
 ```go
 m := kont.Reset[int](
@@ -95,6 +95,32 @@ m := kont.Reset[int](
 	),
 )
 fmt.Println(kont.Run(m)) // 22
+```
+
+### Un manejador personalizado
+
+Incluya `kont.Phantom[string]` en `Lookup` para indicar que la respuesta es una cadena. El cálculo `size` devuelve un `int`. Si el nombre está en la caché, `(name, true)` reanuda el cálculo para que `Map` cuente los bytes del nombre. Si falta, `(-1, false)` devuelve el resultado final de inmediato.
+
+```go
+type Lookup struct {
+	kont.Phantom[string]
+	Key string
+}
+primary := kont.Perform(Lookup{Key: "primary"})
+size := kont.Map(primary, func(name string) int { return len(name) })
+
+cache := map[string]string{"primary": "node-7"}
+handler := kont.HandleFunc[int](func(op kont.Operation) (kont.Resumed, bool) {
+	name, ok := cache[op.(Lookup).Key]
+	if !ok {
+		return -1, false
+	}
+	return name, true
+})
+
+fmt.Println(kont.Handle(size, handler)) // 6
+delete(cache, "primary")
+fmt.Println(kont.Handle(size, handler)) // -1
 ```
 
 ## Efectos estándar
@@ -168,7 +194,7 @@ address, next := second.Resume("192.0.2.7")
 fmt.Println(address, next == nil) // 192.0.2.7 true
 ```
 
-Puede consultar `Op()` varias veces. Solo una llamada a `Resume`, `TryResume`, `Discard` o `TryDiscard` puede consumir la suspensión. Si vuelve a usarla, `Resume` provoca un pánico y `TryResume` devuelve `ok == false`. Use `TryDiscard` si solo quien logra descartar la suspensión debe avisar de que se agotó el tiempo.
+Comparta el puntero devuelto. Nunca copie la estructura `Suspension`. Puede consultar `Op()` varias veces. Solo una llamada a `Resume`, `TryResume`, `Discard` o `TryDiscard` puede consumir la suspensión. Si vuelve a usarla, `Resume` provoca un pánico y `TryResume` devuelve `ok == false`. Use `TryDiscard` si solo quien logra descartar la suspensión debe avisar de que se agotó el tiempo.
 
 Compruebe `ok` antes de interpretar los demás resultados. En este ejemplo se responde con un error `nil` a dos solicitudes de vaciado de búfer. Solo la primera respuesta completa el cálculo porque se ha descartado la segunda suspensión antes de recibir la respuesta.
 
@@ -221,8 +247,7 @@ outcome, state = kont.RunReaderStateError[int, int, string](4, 0, checked)
 fmt.Println(outcome.IsLeft(), state) // true 4
 ```
 
-Todos los ejecutores compuestos disponen de equivalentes Expr (`RunStateReaderExpr`, `RunStateErrorExpr`,
-`RunStateWriterExpr`, `RunReaderStateErrorExpr`).
+Todos los ejecutores compuestos disponen de equivalentes `Expr` (`RunStateReaderExpr`, `RunStateErrorExpr`, `RunStateWriterExpr`, `RunReaderStateErrorExpr`).
 
 ## Seguridad de recursos
 
@@ -268,6 +293,8 @@ fmt.Println(result.GetLeft()) // short read true
 `Expr` representa las continuaciones mediante marcos. El evaluador recorre los enlaces de los marcos integrados de forma iterativa, incluso al descartar cadenas anidadas de `Reify`/`Reflect`. La reanudación a través de puentes anidados puede usar la pila de llamadas de Go. Construir marcos, ejecutar callbacks o empaquetar valores en interfaces puede requerir memoria en el heap. También puede haber asignaciones si el pool no tiene un marco disponible.
 
 ### Return y Map
+
+Al aplicar `ExprMap` o `ExprBind` al resultado de `ExprReturn`, la función que se les pasa se ejecuta de inmediato. Aquí la multiplicación se realiza antes de llamar a `RunPure`.
 
 ```go
 c := kont.ExprReturn(42)
@@ -357,7 +384,7 @@ fmt.Println(kont.RunPure(expr)) // 50
 
 ## Puente: Reify / Reflect
 
-`Reify(m)` ejecuta `m` con la continuación identidad. `StepExpr(Reify(m))` y `Step(m)` observan el mismo valor de retorno o la misma primera operación. Si `Reify` llega a una operación, la `Expr` devuelta y sus copias comparten una sola ejecución. Para iniciar otra, vuelve a llamar a `Reify` con un `Cont` reutilizable.
+`Reify(m)` ejecuta `m` con la continuación identidad. `StepExpr(Reify(m))` y `Step(m)` observan el mismo valor de retorno o la misma primera operación. Si `Reify` llega a una operación, la `Expr` devuelta y sus copias comparten una sola ejecución. Para iniciar otra, vuelva a llamar a `Reify` con un `Cont` reutilizable.
 
 ```go
 // Cont → Expr
@@ -439,7 +466,7 @@ fmt.Println(next == nil)       // true
 fmt.Println(outcome.GetLeft()) // bad frame true
 ```
 
-Al descartar la suspensión se liberan los marcos de la continuación y se omiten las llamadas pendientes, incluidos los pasos restantes de `release`. Si `TryDiscard` devuelve `false`, otra llamada ya consumió la suspensión y su función de reanudación podría seguir ejecutándose. Asigne las tareas de limpieza obligatorias a un responsable independiente.
+Al descartar la suspensión se liberan los marcos de la continuación y se omiten las llamadas pendientes, incluidos los pasos restantes de `release`. Si `TryDiscard` devuelve `false`, otra llamada ya consumió la suspensión y su función de reanudación podría seguir ejecutándose. Asigne las tareas de limpieza obligatorias a un responsable independiente. Descartar una suspensión no cancela las operaciones de E/S externas ni indica cuándo es seguro reutilizar un búfer.
 
 ## Pruebas de rendimiento
 

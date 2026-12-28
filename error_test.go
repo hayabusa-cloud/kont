@@ -101,6 +101,61 @@ func TestErrorRunnersPreserveZeroError(t *testing.T) {
 	}
 }
 
+type errorExit struct {
+	kont.Phantom[error]
+	answer kont.Resumed
+	raise  bool
+}
+
+func (op errorExit) DispatchError(ctx *kont.ErrorContext[string]) (kont.Resumed, bool) {
+	if op.raise {
+		ctx.Err, ctx.HasErr = "raised", true
+	}
+	return op.answer, false
+}
+
+func TestErrorRunnersHonorDispatchExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		op   errorExit
+		want kont.Either[string, int]
+	}{
+		{"nil", errorExit{}, kont.Left[string, int]("")},
+		{"answer", errorExit{answer: kont.Right[string](7)}, kont.Right[string](7)},
+		{"raised", errorExit{answer: kont.Right[string](7), raise: true}, kont.Left[string, int]("raised")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := func(error) int {
+				t.Error("resumed after a terminal answer")
+				return 42
+			}
+			m := kont.Map(kont.Perform(tc.op), after)
+			x := kont.ExprMap(kont.ExprPerform(tc.op), after)
+			if got := kont.RunError[string](m); got != tc.want {
+				t.Errorf("RunError = %v, want %v", got, tc.want)
+			}
+			if got := kont.RunErrorExpr[string](x); got != tc.want {
+				t.Errorf("RunErrorExpr = %v, want %v", got, tc.want)
+			}
+
+			m = kont.PutState(9, m)
+			x = kont.ExprThen(kont.ExprPerform(kont.Put[int]{Value: 9}), x)
+			if got, state := kont.RunStateError[int, string](3, m); got != tc.want || state != 9 {
+				t.Errorf("RunStateError = (%v, %d), want (%v, 9)", got, state, tc.want)
+			}
+			if got, state := kont.RunStateErrorExpr[int, string](3, x); got != tc.want || state != 9 {
+				t.Errorf("RunStateErrorExpr = (%v, %d), want (%v, 9)", got, state, tc.want)
+			}
+			if got, state := kont.RunReaderStateError[string, int, string]("env", 3, m); got != tc.want || state != 9 {
+				t.Errorf("RunReaderStateError = (%v, %d), want (%v, 9)", got, state, tc.want)
+			}
+			if got, state := kont.RunReaderStateErrorExpr[string, int, string]("env", 3, x); got != tc.want || state != 9 {
+				t.Errorf("RunReaderStateErrorExpr = (%v, %d), want (%v, 9)", got, state, tc.want)
+			}
+		})
+	}
+}
+
 func TestErrorCatch(t *testing.T) {
 	// Computation that throws, but is caught
 	comp := kont.CatchError(
