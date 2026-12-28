@@ -154,7 +154,7 @@ func ExecState[S, A any](initial S, m Cont[Resumed, A]) S {
 
 // RunStateExpr runs a stateful Expr computation.
 func RunStateExpr[S, A any](initial S, m Expr[A]) (A, S) {
-	if _, done := m.Frame.(ReturnFrame); done {
+	if isReturnFrame(m.Frame) {
 		return m.Value, initial
 	}
 	state := initial

@@ -36,6 +36,20 @@ func TestErrorNoThrow(t *testing.T) {
 	}
 }
 
+func TestRunErrorShiftAnswer(t *testing.T) {
+	want := kont.Right[string](42)
+	exit := kont.Shift(func(func(int) kont.Resumed) kont.Resumed { return want })
+	inc := func(v int) int { return v + 1 }
+	if got := kont.RunError[string](kont.Map(exit, inc)); got != want {
+		t.Errorf("direct answer = %v, want %v", got, want)
+	}
+
+	body := kont.Shift(func(func(int) kont.Resumed) kont.Resumed { return 41 })
+	if got := kont.RunError[string](kont.Map(kont.Reflect(kont.Reify(body)), inc)); got != want {
+		t.Errorf("delimited answer = %v, want %v", got, want)
+	}
+}
+
 func TestErrorRunnersNilAfterResume(t *testing.T) {
 	unexpectedCatch := func(err string) kont.Eff[int] {
 		t.Errorf("unexpected catch: %q", err)

@@ -48,11 +48,18 @@ type Frame interface {
 	frame(frameSignature)
 }
 
-// ReturnFrame signals computation completion.
-// The evaluator returns the current value as the final result.
+// ReturnFrame signals completion with the current value.
+// Both ReturnFrame and *ReturnFrame are identities for [ChainFrames].
 type ReturnFrame struct{}
 
 func (ReturnFrame) frame(frameSignature) { return }
+
+// A custom frame can embed ReturnFrame and supply its own Unwind.
+func isReturnFrame(f Frame) bool {
+	_, value := f.(ReturnFrame)
+	_, pointer := f.(*ReturnFrame)
+	return value || pointer
+}
 
 // Erased descriptors keep their concrete identity, including pool ownership.
 // A typed view contains only the original descriptor pointer.

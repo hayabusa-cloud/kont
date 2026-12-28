@@ -30,10 +30,10 @@ var chainPool = sync.Pool{New: func() any { return new(chainedFrame) }}
 // chainFromPool links two frame chains, acquiring from the pool.
 // Semantics are identical to ChainFrames.
 func chainFromPool(first, second Frame) Frame {
-	if _, ok := first.(ReturnFrame); ok {
+	if isReturnFrame(first) {
 		return second
 	}
-	if _, ok := second.(ReturnFrame); ok {
+	if isReturnFrame(second) {
 		return first
 	}
 	cf := chainPool.Get().(*chainedFrame)
@@ -64,8 +64,8 @@ func evalFrames[P frameProcessor[P, R], R any](current Erased, frame Frame, p P)
 		var op Operation
 		var ef *EffectFrame[Erased]
 		switch f := frame.(type) {
-		case ReturnFrame:
-			if _, done := rest.(ReturnFrame); done {
+		case ReturnFrame, *ReturnFrame:
+			if isReturnFrame(rest) {
 				return p.processReturn(current)
 			}
 			frame, rest = rest, ReturnFrame{}
@@ -152,7 +152,7 @@ func (p handlerProcessor[H, R]) processReturn(current Erased) R {
 // continuation's built-in links without invoking its callbacks.
 func HandleExpr[H Handler[H, R], R any](m Expr[R], h H) R {
 	switch f := m.Frame.(type) {
-	case ReturnFrame:
+	case ReturnFrame, *ReturnFrame:
 		return m.Value
 	case performFrame:
 		v, _ := h.Dispatch(f.operation())
@@ -177,10 +177,10 @@ func handleExprFrames[H Handler[H, R], R any](m Expr[R], h H) R {
 //
 // Construction is O(1) in all cases: returns the other operand or creates one chainedFrame node.
 func ChainFrames(first, second Frame) Frame {
-	if _, ok := first.(ReturnFrame); ok {
+	if isReturnFrame(first) {
 		return second
 	}
-	if _, ok := second.(ReturnFrame); ok {
+	if isReturnFrame(second) {
 		return first
 	}
 	return &chainedFrame{first: first, rest: second, ignoresInput: frameIgnoresInput(first)}
@@ -206,7 +206,7 @@ func (*chainedFrame) frame(frameSignature) {}
 // Panics on an effect operation. Use [HandleExpr]
 // for computations with effects.
 func RunPure[A any](c Expr[A]) A {
-	if _, done := c.Frame.(ReturnFrame); done {
+	if isReturnFrame(c.Frame) {
 		return c.Value
 	}
 	return evalFrames(c.initialValue(), c.Frame, handlerProcessor[pureEval[A], A]{h: pureEval[A]{}})
@@ -282,7 +282,7 @@ func (f mapFunc[A, B]) runMaps(v Erased, rest Frame) (Erased, Frame) {
 // ExprBind passes the result of m to f. If m already holds a [ReturnFrame],
 // as with [ExprReturn], ExprBind calls f immediately.
 func ExprBind[A, B any](m Expr[A], f func(A) Expr[B]) Expr[B] {
-	if _, ok := m.Frame.(ReturnFrame); ok {
+	if isReturnFrame(m.Frame) {
 		return f(m.Value)
 	}
 	return appendExpr[A, B](m, bindFunc[A, B](f), true)
@@ -291,7 +291,7 @@ func ExprBind[A, B any](m Expr[A], f func(A) Expr[B]) Expr[B] {
 // ExprMap transforms the result of m with f. If m already holds a [ReturnFrame],
 // as with [ExprReturn], ExprMap calls f immediately.
 func ExprMap[A, B any](m Expr[A], f func(A) B) Expr[B] {
-	if _, ok := m.Frame.(ReturnFrame); ok {
+	if isReturnFrame(m.Frame) {
 		return ExprReturn(f(m.Value))
 	}
 	return appendExpr[A, B](m, mapFunc[A, B](f), true)
@@ -299,8 +299,7 @@ func ExprMap[A, B any](m Expr[A], f func(A) B) Expr[B] {
 
 // ExprThen sequences m before n and discards the result of m.
 func ExprThen[A, B any](m Expr[A], n Expr[B]) Expr[B] {
-	if _, ok := m.Frame.(ReturnFrame); ok {
-		// Optimization: if m is already completed, just return n
+	if isReturnFrame(m.Frame) {
 		return n
 	}
 

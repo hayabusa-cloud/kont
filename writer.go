@@ -21,30 +21,23 @@ func (o Tell[W]) DispatchWriter(ctx *WriterContext[W]) (Resumed, bool) {
 
 // Listen is the effect operation for observing output.
 // Perform(Listen[W, A]{Body: m}) runs m and returns its output alongside result.
-//
-// Note: Listen[W, A] for all A implements DispatchWriter through structural interface assertion.
-// This fixes the type switch limitation where case Listen[W, Resumed] won't match Listen[W, int].
 type Listen[W, A any] struct{ Body Cont[Resumed, A] }
 
 func (Listen[W, A]) OpResult() Pair[A, []W] { panic("phantom") }
 
-// DispatchWriter handles Listen in Writer handler dispatch.
-// Listen[W, A] for all A dispatches through structural interface assertion.
+// DispatchWriter runs Body and copies its output into the returned pair.
 func (o Listen[W, A]) DispatchWriter(ctx *WriterContext[W]) (Resumed, bool) {
 	startLen := len(*ctx.Output)
-	// Run the body with the same context, using correct type parameter
-	result := Handle(o.Body, writerDispatchHandler[W, A](ctx))
-	// Capture what was written during body execution
+	result := Handle(o.Body, writerHandler[W, A]{ctx: ctx})
 	written := make([]W, len(*ctx.Output)-startLen)
 	copy(written, (*ctx.Output)[startLen:])
-	// Return Pair[A, []W] to match the expected type from Perform
 	return Pair[A, []W]{Fst: result, Snd: written}, true
 }
 
 // Censor is the effect operation for modifying output.
-// Perform(Censor[W, A]{F: f, Body: m}) runs m and applies f to its output.
-//
-// Note: Like Listen, Censor[W, A] for all A implements DispatchWriter.
+// F receives only the output appended by Body, with capacity limited to
+// its length. It may modify those elements in place or return a subslice.
+// The writer reuses this storage and clears any vacated elements.
 type Censor[W, A any] struct {
 	F    func([]W) []W
 	Body Cont[Resumed, A]
@@ -55,11 +48,16 @@ func (Censor[W, A]) OpResult() A { panic("phantom") }
 // DispatchWriter handles Censor in Writer handler dispatch.
 func (o Censor[W, A]) DispatchWriter(ctx *WriterContext[W]) (Resumed, bool) {
 	startLen := len(*ctx.Output)
-	// Run the body with the same context, using correct type parameter
-	result := Handle(o.Body, writerDispatchHandler[W, A](ctx))
-	// Apply censor function to the new output
-	newOutput := o.F((*ctx.Output)[startLen:])
-	*ctx.Output = append((*ctx.Output)[:startLen], newOutput...)
+	result := Handle(o.Body, writerHandler[W, A]{ctx: ctx})
+	written := (*ctx.Output)[startLen:]
+	newOutput := o.F(written[:len(written):len(written)])
+	out := *ctx.Output
+	updated := append(out[:startLen], newOutput...)
+	// The replacement may overlap the slots it vacates.
+	if len(updated) < len(out) {
+		clear(out[len(updated):])
+	}
+	*ctx.Output = updated
 	return result, true
 }
 
@@ -87,18 +85,19 @@ func ListenWriter[W, A any](body Cont[Resumed, A]) Cont[Resumed, Pair[A, []W]] {
 	return Perform(Listen[W, A]{Body: body})
 }
 
-// CensorWriter runs a computation and modifies its output.
+// CensorWriter runs body and replaces its output with the result of f.
+// As with [Censor], f may return a subslice of its input.
 func CensorWriter[W, A any](f func([]W) []W, body Cont[Resumed, A]) Cont[Resumed, A] {
 	return Perform(Censor[W, A]{F: f, Body: body})
 }
 
-// writerHandler implements Handler for zero-allocation writer handling.
+// Copies of a writerHandler share the same output through ctx.
 type writerHandler[W, R any] struct {
 	ctx *WriterContext[W]
 }
 
-// Dispatch implements Handler for zero-allocation handling.
-func (h *writerHandler[W, R]) Dispatch(op Operation) (Resumed, bool) {
+// Dispatch handles writer operations with any body result type.
+func (h writerHandler[W, R]) Dispatch(op Operation) (Resumed, bool) {
 	if wop, ok := op.(interface {
 		DispatchWriter(ctx *WriterContext[W]) (Resumed, bool)
 	}); ok {
@@ -108,25 +107,22 @@ func (h *writerHandler[W, R]) Dispatch(op Operation) (Resumed, bool) {
 	return nil, false
 }
 
-// writerDispatchHandler creates a handler using the dispatch interface.
-// This is an internal helper used by WriterHandler and Listen/Censor dispatch.
-func writerDispatchHandler[W, R any](ctx *WriterContext[W]) *writerHandler[W, R] {
-	return &writerHandler[W, R]{ctx: ctx}
-}
-
-// WriterHandler creates a handler for Writer effects.
-// Returns a concrete handler and a function to retrieve accumulated output.
+// WriterHandler returns a handler and a function that reads the accumulated output.
+// The returned slice shares its elements with the writer. Its capacity equals
+// its length, so appending to the full slice preserves later writes.
 func WriterHandler[W, R any]() (*writerHandler[W, R], func() []W) {
 	var output []W
 	ctx := &WriterContext[W]{Output: &output}
-	return writerDispatchHandler[W, R](ctx), func() []W { return output }
+	return &writerHandler[W, R]{ctx: ctx}, func() []W {
+		return output[:len(output):len(output)]
+	}
 }
 
 // RunWriter runs a writer computation and returns both result and output.
 func RunWriter[W, A any](m Cont[Resumed, A]) (A, []W) {
 	var output []W
 	ctx := &WriterContext[W]{Output: &output}
-	h := &writerHandler[W, A]{ctx: ctx}
+	h := writerHandler[W, A]{ctx: ctx}
 	result := Handle(m, h)
 	return result, output
 }
@@ -141,7 +137,7 @@ func ExecWriter[W, A any](m Cont[Resumed, A]) []W {
 func RunWriterExpr[W, A any](m Expr[A]) (A, []W) {
 	var output []W
 	ctx := &WriterContext[W]{Output: &output}
-	h := &writerHandler[W, A]{ctx: ctx}
+	h := writerHandler[W, A]{ctx: ctx}
 	result := HandleExpr(m, h)
 	return result, output
 }

@@ -111,7 +111,7 @@ func (f cpsReply[A]) Unwind(v Erased) (Erased, Frame) {
 //	cont := Reflect(expr)
 //	result, state := RunState[int, int](0, cont)
 func Reflect[A any](m Expr[A]) Cont[Resumed, A] {
-	if _, done := m.Frame.(ReturnFrame); done {
+	if isReturnFrame(m.Frame) {
 		return Return[Resumed](m.Value)
 	}
 	return func(k func(A) Resumed) Resumed {
@@ -144,7 +144,7 @@ func resumeReflected(m *genericMarker, v Resumed) Resumed {
 	rest := m.f.(Frame)
 	p := reflectProcessor{m.k.(exprReturn)}
 	releaseMarker(m)
-	if _, done := rest.(ReturnFrame); done {
+	if isReturnFrame(rest) {
 		return p.processReturn(v)
 	}
 	return evalFrames(Erased(v), rest, p)

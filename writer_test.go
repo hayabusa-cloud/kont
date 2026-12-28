@@ -11,6 +11,26 @@ import (
 	"code.hybscloud.com/kont"
 )
 
+type reserveWriter int
+
+func (n reserveWriter) DispatchWriter(ctx *kont.WriterContext[int]) (kont.Resumed, bool) {
+	*ctx.Output = slices.Grow(*ctx.Output, int(n))
+	return struct{}{}, true
+}
+
+func TestWriterHandlerAppendToEarlierOutput(t *testing.T) {
+	h, output := kont.WriterHandler[int, struct{}]()
+	h.Dispatch(reserveWriter(2))
+	h.Dispatch(kont.Tell[int]{Value: 1})
+	prefix := output()
+	h.Dispatch(kont.Tell[int]{Value: 2})
+
+	local := append(prefix, 3)
+	if !slices.Equal(local, []int{1, 3}) || !slices.Equal(output(), []int{1, 2}) {
+		t.Errorf("local = %v, writer = %v, want [1 3] and [1 2]", local, output())
+	}
+}
+
 func TestWriterTell(t *testing.T) {
 	comp := kont.TellWriter("hello", kont.TellWriter("world", kont.Pure(42)))
 
@@ -230,6 +250,43 @@ func TestCensorWriterWithConcreteType(t *testing.T) {
 		if log != expected[i] {
 			t.Fatalf("log[%d] = %q, want %q", i, log, expected[i])
 		}
+	}
+}
+
+func TestCensorClearsOnlyVacatedSlots(t *testing.T) {
+	var prefix, first, kept, last, spare int
+	storage := []*int{&prefix, nil, nil, nil, &spare}
+	output := storage[:1]
+	op := kont.Censor[*int, int]{
+		Body: kont.TellWriter(&first, kont.TellWriter(&kept, kont.TellWriter(&last, kont.Pure(42)))),
+		F:    func(w []*int) []*int { return w[1:2] },
+	}
+	v, resume := op.DispatchWriter(&kont.WriterContext[*int]{Output: &output})
+	if v != 42 || !resume || !slices.Equal(output, []*int{&prefix, &kept}) {
+		t.Fatalf("Censor = (%v, %t), output %v", v, resume, output)
+	}
+	if !slices.Equal(storage[2:], []*int{nil, nil, &spare}) {
+		t.Errorf("tail = %v, want [nil, nil, %p]", storage[2:], &spare)
+	}
+}
+
+func TestCensorAppendLeavesSpareSlotUntouched(t *testing.T) {
+	var prefix, kept, temporary, spare int
+	storage := []*int{&prefix, nil, &spare}
+	output := storage[:1]
+	op := kont.Censor[*int, int]{
+		Body: kont.TellWriter(&kept, kont.Pure(42)),
+		F: func(w []*int) []*int {
+			expanded := append(w, &temporary)
+			return expanded[:len(w)]
+		},
+	}
+	op.DispatchWriter(&kont.WriterContext[*int]{Output: &output})
+	if !slices.Equal(output, []*int{&prefix, &kept}) {
+		t.Fatalf("output = %v, want [%p, %p]", output, &prefix, &kept)
+	}
+	if storage[2] != &spare {
+		t.Errorf("spare slot = %p, want %p", storage[2], &spare)
 	}
 }
 
