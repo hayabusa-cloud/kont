@@ -28,6 +28,51 @@ func TestResetRunsBodyAtConstruction(t *testing.T) {
 	}
 }
 
+func TestResetCompletedNil(t *testing.T) {
+	m := kont.Reset[kont.Resumed](kont.Pure[kont.Resumed](nil))
+	for range 2 {
+		if got := kont.Run(m); got != nil {
+			t.Fatalf("got %v, want nil", got)
+		}
+	}
+}
+
+func TestResetRejectsUnhandledEffect(t *testing.T) {
+	// A pending operation fits in Resumed but cannot be replayed as an answer.
+	defer func() {
+		if r := recover(); r != "kont: unhandled effect in Reset" {
+			t.Fatalf("Reset panic = %v, want an unhandled effect", r)
+		}
+	}()
+	kont.Reset[kont.Resumed](kont.Perform(kont.Get[kont.Resumed]{}))
+}
+
+func TestEffectfulDelimiter(t *testing.T) {
+	body := kont.GetState(func(n int) kont.Eff[kont.Resumed] {
+		return kont.PutState(n+1, kont.Pure[kont.Resumed](n))
+	})
+	calls := 0
+	m := kont.Map(kont.Reflect(kont.Reify(body)), func(v kont.Resumed) string {
+		calls++
+		return fmt.Sprint(v)
+	})
+	got, state := kont.RunState(41, m)
+	if got != "41" || state != 42 || calls != 1 {
+		t.Fatalf("got %q, state %d and %d calls, want 41, 42 and 1 call", got, state, calls)
+	}
+}
+
+func TestEffectfulDelimiterThrowSkipsMap(t *testing.T) {
+	body := kont.Perform(kont.Throw[string]{Err: "stop"})
+	m := kont.Map(kont.Reflect(kont.Reify(body)), func(kont.Resumed) int {
+		t.Fatal("Map ran after Throw")
+		return 0
+	})
+	if err, ok := kont.RunError[string](m).GetLeft(); !ok || err != "stop" {
+		t.Fatalf("got %q, %v, want stop, true", err, ok)
+	}
+}
+
 func ExampleShift() {
 	twice := kont.Shift(func(k func(int) int) int { return k(k(3)) })
 	m := kont.Bind(twice, func(x int) kont.Cont[int, int] {

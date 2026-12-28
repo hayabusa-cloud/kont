@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift 和 Reset
 
-`Reset` 立即对参数求值并保存结果。`Shift` 捕获到 `Reset` 为止的续体。这里 `k` 将参数乘以 2，所以 `k(1) + k(10)` 等于 `2 + 20`。
+`Reset` 立即执行纯计算并保存结果，供后续复用。`Shift` 捕获到 `Reset` 为止的续体。这里 `k` 将参数乘以 2，所以 `k(1) + k(10)` 等于 `2 + 20`。
 
 ```go
 m := kont.Reset[int](
@@ -96,6 +96,8 @@ m := kont.Reset[int](
 )
 fmt.Println(kont.Run(m)) // 22
 ```
+
+遇到未处理的操作时，`Reset` 会触发 `panic`。如果 `m` 可能挂起，请使用 `kont.Reflect(kont.Reify(m))` 将操作交给外层运行器。捕获的挂起计算及其所有副本共享一次执行。
 
 ### 自定义处理器
 

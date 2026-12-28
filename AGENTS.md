@@ -8,7 +8,9 @@
 - For synchronous effects, choose a [standard runner](README.md#standard-effects), `Handle` or `HandleExpr`. In [`HandleFunc[A]`](README.md#custom-handler), return `(reply, true)` to resume or `(answer, false)` to finish immediately.
 - When a reply can arrive later, [drive one suspension at a time](agents/drive-effects.md) with `Step` or `StepExpr`.
 
-Keep the returned `*Suspension[A]` with the request. Share the pointer, never a copy of the struct. Each handle can be resumed or discarded once. When a reply races cancellation, use `TryResume` and `TryDiscard` to identify the winner. Keep external cleanup independent of the pending callbacks. A [pending reified expression](bridge.go) and all its copies also share one invocation.
+Keep the returned `*Suspension[A]` with the request. Share the pointer, never a copy of the struct. Each handle can be resumed or discarded once. When a reply races cancellation, use `TryResume` and `TryDiscard` to identify the winner. Keep external cleanup independent of the pending callbacks.
+
+Use [`Reset`](README.md#shift-and-reset) for pure delimited control. It panics on an unhandled operation. To delimit an `Eff` that can suspend, use `Reflect(Reify(m))`. A [pending reified expression](bridge.go) and all its copies share one invocation.
 
 ## Working with the stack
 

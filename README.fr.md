@@ -81,7 +81,7 @@ fmt.Println(kont.Run(m)) // 42
 
 ### Shift et Reset
 
-`Reset` évalue immédiatement son argument et conserve le résultat. `Shift` capture la continuation jusqu’à `Reset`. Ici, `k` double son argument, donc `k(1) + k(10)` donne `2 + 20`.
+`Reset` exécute immédiatement un calcul pur et conserve le résultat pour le réutiliser. `Shift` capture la continuation jusqu’à `Reset`. Ici, `k` double son argument, donc `k(1) + k(10)` donne `2 + 20`.
 
 ```go
 m := kont.Reset[int](
@@ -96,6 +96,8 @@ m := kont.Reset[int](
 )
 fmt.Println(kont.Run(m)) // 22
 ```
+
+`Reset` déclenche un `panic` si une opération reste sans gestionnaire. Si `m` peut se suspendre, utilisez `kont.Reflect(kont.Reify(m))` pour transmettre l’opération à l’exécuteur englobant. Une capture en attente et ses copies partagent une seule exécution.
 
 ### Un gestionnaire personnalisé
 

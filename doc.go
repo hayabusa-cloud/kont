@@ -88,8 +88,10 @@
 // to its continuation.
 //
 // [Shift] captures the continuation up to [Reset]. Its callback can invoke
-// the continuation zero or more times. Reset runs its argument immediately
-// and passes the saved answer to the continuation on every subsequent run.
+// the continuation zero or more times. Reset runs a pure computation
+// immediately and saves its answer for reuse. It panics on an unhandled
+// operation. To delimit an [Eff] that can suspend, use Reflect(Reify(m)).
+// A pending capture and its copies share one invocation.
 //
 // The corresponding expression combinators are [ExprReturn], [ExprBind],
 // [ExprMap] and [ExprThen]. With ExprReturn as input, ExprBind and ExprMap
