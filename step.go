@@ -63,7 +63,7 @@ func (s *Suspension[A]) resume(v Resumed) (A, *Suspension[A]) {
 	if f != nil {
 		v = resumeEffectFrame(f, v)
 	}
-	if _, done := rest.(ReturnFrame); done {
+	if isReturnFrame(rest) {
 		return valueOrZero[A](v), nil
 	}
 	return stepFrames[A](v, rest)
@@ -129,7 +129,7 @@ func classifyResumed[A any](result Resumed) (A, *Suspension[A]) {
 // It follows the same result and suspension conventions as [Step].
 func StepExpr[A any](m Expr[A]) (A, *Suspension[A]) {
 	switch f := m.Frame.(type) {
-	case ReturnFrame:
+	case ReturnFrame, *ReturnFrame:
 		return m.Value, nil
 	case *chainedFrame:
 		// A composed expression enters the frame evaluator below.

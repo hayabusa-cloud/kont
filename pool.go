@@ -126,7 +126,7 @@ func releaseFrameChain(frame Frame) {
 		next = releaseLinearFrames(next)
 		switch {
 		case frame == nil && next == nil:
-			if _, done := rest.(ReturnFrame); done {
+			if isReturnFrame(rest) {
 				return
 			}
 			frame, rest = rest, ReturnFrame{}
@@ -154,7 +154,7 @@ func releaseLinearFrames(frame Frame) Frame {
 		case *MapFrame[Erased, Erased]:
 			frame = f.Next
 		case *ThenFrame[Erased, Erased]:
-			if _, done := f.Next.(ReturnFrame); !done {
+			if !isReturnFrame(f.Next) {
 				return f
 			}
 			frame = f.Second.Frame
@@ -167,12 +167,10 @@ func releaseLinearFrames(frame Frame) Frame {
 			return nil
 		case typedFrameLinks:
 			first, next := f.discardLinks()
-			switch next.(type) {
-			case nil, ReturnFrame:
-				frame = first
-			default:
+			if next != nil && !isReturnFrame(next) {
 				return frame
 			}
+			frame = first
 		case interface{ discardFrame() Frame }:
 			frame = f.discardFrame()
 		default:

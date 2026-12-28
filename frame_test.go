@@ -22,6 +22,50 @@ func TestExprReturn(t *testing.T) {
 	}
 }
 
+func TestPointerReturnFrame(t *testing.T) {
+	end := &kont.ReturnFrame{}
+	m := kont.Expr[int]{Value: 41, Frame: end}
+	if v, s := kont.StepExpr(m); v != 41 || s != nil {
+		t.Fatalf("StepExpr = (%d, %v), want (41, nil)", v, s)
+	}
+	if got := kont.RunPure(m); got != 41 {
+		t.Errorf("RunPure = %d, want 41", got)
+	}
+	if got := kont.RunReaderExpr(0, m); got != 41 {
+		t.Errorf("RunReaderExpr = %d, want 41", got)
+	}
+	if got, s := kont.Step(kont.Reflect(m)); got != 41 || s != nil {
+		t.Errorf("Step(Reflect) = (%d, %v), want (41, nil)", got, s)
+	}
+
+	inc := func(v int) int { return v + 1 }
+	want := kont.ExprReturn(42)
+	if kont.ExprMap(m, inc) != want ||
+		kont.ExprBind(m, func(v int) kont.Expr[int] { return kont.ExprReturn(v + 1) }) != want ||
+		kont.ExprThen(m, want) != want {
+		t.Error("composition deferred a completed expression")
+	}
+	next := (&kont.MapFrame[int, int]{F: inc, Next: end}).AsFrame()
+	if kont.ChainFrames(end, next) != next || kont.ChainFrames(next, end) != next {
+		t.Error("pointer return frame must be an identity on both sides")
+	}
+	m.Frame = next
+	if got := kont.RunPure(m); got != 42 {
+		t.Errorf("RunPure after map = %d, want 42", got)
+	}
+}
+
+func TestResumeToPointerReturnFrame(t *testing.T) {
+	f := kont.AcquireEffectFrame()
+	f.Operation = kont.Get[int]{}
+	f.Resume = func(v kont.Erased) kont.Erased { return v.(int) + 1 }
+	f.Next = &kont.ReturnFrame{}
+	_, s := kont.StepExpr(kont.ExprSuspend[int](f))
+	if v, next := s.Resume(41); v != 42 || next != nil {
+		t.Errorf("Resume = (%d, %v), want (42, nil)", v, next)
+	}
+}
+
 func TestExprSuspend(t *testing.T) {
 	frame := &kont.BindFrame[int, string]{
 		F:    func(i int) kont.Expr[string] { return kont.ExprReturn("") },

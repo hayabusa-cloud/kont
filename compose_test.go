@@ -337,6 +337,21 @@ func TestRunStateWriterSuccess(t *testing.T) {
 	}
 }
 
+func TestRunStateWriterEarlyExit(t *testing.T) {
+	stop := MyShortCircuitStateOp{}
+	check := func(result string, state int, output []string) {
+		t.Helper()
+		if result != "short_circuit" || state != 30 || len(output) != 1 || output[0] != "before" {
+			t.Errorf("early exit = (%q, %d, %v)", result, state, output)
+		}
+	}
+	m := kont.TellWriter("before", kont.Then(kont.Perform(stop), kont.Pure("after")))
+	check(kont.RunStateWriter[int, string](3, m))
+	e := kont.ExprThen(kont.ExprPerform(kont.Tell[string]{Value: "before"}),
+		kont.ExprThen(kont.ExprPerform(stop), kont.ExprReturn("after")))
+	check(kont.RunStateWriterExpr[int, string](3, e))
+}
+
 func TestRunStateWriterPure(t *testing.T) {
 	comp := kont.Pure(42)
 	result, state, output := kont.RunStateWriter[int, string, int](10, comp)

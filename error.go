@@ -107,7 +107,7 @@ func rightCont[E, A any](a A) Resumed { return Right[E, A](a) }
 // RunErrorExpr is the [Expr] counterpart of [RunError].
 // A bare nil completion yields Right of the zero value of A.
 func RunErrorExpr[E, A any](m Expr[A]) Either[E, A] {
-	if _, done := m.Frame.(ReturnFrame); done {
+	if isReturnFrame(m.Frame) {
 		return Right[E](m.Value)
 	}
 	var ctx ErrorContext[E]
@@ -186,6 +186,10 @@ func MatchEither[E, A, T any](e Either[E, A], onLeft func(E) T, onRight func(A) 
 // RunError handles [Throw] and [Catch]. It returns [Right] on normal
 // completion and [Left] on an uncaught error. A bare nil completion yields
 // Right of the zero value of A. For custom operations, see [ErrorContext].
+//
+// A [Shift] or [Suspend] callback that skips its continuation supplies the
+// final answer. A non-nil answer must have type Either[E, A] or RunError
+// panics. To pass a body m that returns A directly, use Reflect(Reify(m)).
 func RunError[E, A any](m Cont[Resumed, A]) Either[E, A] {
 	var ctx ErrorContext[E]
 	h := &errorHandler[E, A]{ctx: &ctx}

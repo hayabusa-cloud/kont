@@ -233,6 +233,43 @@ func TestCensorWriterWithConcreteType(t *testing.T) {
 	}
 }
 
+func TestCensorClearsOnlyVacatedSlots(t *testing.T) {
+	var prefix, first, kept, last, spare int
+	storage := []*int{&prefix, nil, nil, nil, &spare}
+	output := storage[:1]
+	op := kont.Censor[*int, int]{
+		Body: kont.TellWriter(&first, kont.TellWriter(&kept, kont.TellWriter(&last, kont.Pure(42)))),
+		F:    func(w []*int) []*int { return w[1:2] },
+	}
+	v, resume := op.DispatchWriter(&kont.WriterContext[*int]{Output: &output})
+	if v != 42 || !resume || !slices.Equal(output, []*int{&prefix, &kept}) {
+		t.Fatalf("Censor = (%v, %t), output %v", v, resume, output)
+	}
+	if !slices.Equal(storage[2:], []*int{nil, nil, &spare}) {
+		t.Errorf("tail = %v, want [nil, nil, %p]", storage[2:], &spare)
+	}
+}
+
+func TestCensorAppendLeavesSpareSlotUntouched(t *testing.T) {
+	var prefix, kept, temporary, spare int
+	storage := []*int{&prefix, nil, &spare}
+	output := storage[:1]
+	op := kont.Censor[*int, int]{
+		Body: kont.TellWriter(&kept, kont.Pure(42)),
+		F: func(w []*int) []*int {
+			expanded := append(w, &temporary)
+			return expanded[:len(w)]
+		},
+	}
+	op.DispatchWriter(&kont.WriterContext[*int]{Output: &output})
+	if !slices.Equal(output, []*int{&prefix, &kept}) {
+		t.Fatalf("output = %v, want [%p, %p]", output, &prefix, &kept)
+	}
+	if storage[2] != &spare {
+		t.Errorf("spare slot = %p, want %p", storage[2], &spare)
+	}
+}
+
 // TestListenNestedWithConcreteTypes tests nested Listen with different concrete types.
 func TestListenNestedWithConcreteTypes(t *testing.T) {
 	// Innermost returns bool
