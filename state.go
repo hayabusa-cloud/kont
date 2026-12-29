@@ -81,12 +81,12 @@ func ModifyState[S, B any](f func(S) S, then func(S) Cont[Resumed, B]) Cont[Resu
 	}
 }
 
-// stateHandler implements Handler for zero-allocation state handling.
+// Copies of a stateHandler share the same state.
 type stateHandler[S, R any] struct {
 	state *S
 }
 
-// Dispatch implements Handler for zero-allocation handling.
+// Dispatch handles Get, Put, Modify and custom operations that implement DispatchState.
 func (h *stateHandler[S, R]) Dispatch(op Operation) (Resumed, bool) {
 	return dispatchState(op, h.state)
 }

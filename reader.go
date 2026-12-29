@@ -44,12 +44,12 @@ func MapReader[E, A any](f func(E) A) Cont[Resumed, A] {
 	}
 }
 
-// readerHandler implements Handler for zero-allocation reader handling.
+// Copies of a readerHandler share the same environment.
 type readerHandler[E, R any] struct {
 	env *E
 }
 
-// Dispatch implements Handler for zero-allocation handling.
+// Dispatch passes the environment to the operation's DispatchReader method.
 func (h *readerHandler[E, R]) Dispatch(op Operation) (Resumed, bool) {
 	if rop, ok := op.(interface{ DispatchReader(env *E) (Resumed, bool) }); ok {
 		return rop.DispatchReader(h.env)
