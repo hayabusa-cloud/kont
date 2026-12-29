@@ -30,7 +30,8 @@ func BenchmarkHandleMultipleState(b *testing.B) {
 	}
 }
 
-// BenchmarkBindChain measures allocation for Bind chain composition.
+// BenchmarkBindChain evaluates a chain of nine binds. Only the first Bind
+// is built before the loop. The callbacks build the rest during each run.
 func BenchmarkBindChain(b *testing.B) {
 	pure := func(x int) kont.Cont[int, int] {
 		return kont.Return[int](x)
@@ -39,7 +40,6 @@ func BenchmarkBindChain(b *testing.B) {
 		return kont.Return[int](x + 1)
 	}
 
-	// Chain of 10 binds
 	chain := kont.Bind(pure(0), func(x int) kont.Cont[int, int] {
 		return kont.Bind(inc(x), func(x int) kont.Cont[int, int] {
 			return kont.Bind(inc(x), func(x int) kont.Cont[int, int] {
@@ -110,12 +110,10 @@ func BenchmarkWriterTell(b *testing.B) {
 	}
 }
 
-// BenchmarkThenChain measures allocation for Then chain composition.
-// Then avoids the transformation function closure capture that Bind requires.
+// BenchmarkThenChain runs a prebuilt chain of nine Then calls.
 func BenchmarkThenChain(b *testing.B) {
 	unit := kont.Return[int](struct{}{})
 
-	// Chain of 10 thens (no value passing, just sequencing)
 	chain := kont.Then(unit, kont.Then(unit, kont.Then(unit, kont.Then(unit, kont.Then(unit,
 		kont.Then(unit, kont.Then(unit, kont.Then(unit, kont.Then(unit,
 			kont.Return[int](42))))))))))
@@ -125,7 +123,7 @@ func BenchmarkThenChain(b *testing.B) {
 	}
 }
 
-// BenchmarkMapReader measures allocation for MapReader (optimized with Map).
+// BenchmarkMapReader runs a prebuilt reader projection.
 func BenchmarkMapReader(b *testing.B) {
 	computation := kont.MapReader[int, int](func(x int) int { return x * 2 })
 	for b.Loop() {

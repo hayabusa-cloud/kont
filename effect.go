@@ -65,8 +65,7 @@ func HandleFunc[R any](f func(op Operation) (Resumed, bool)) *handlerFunc[R] {
 	return &handlerFunc[R]{f: f}
 }
 
-// effectMarkerResume resumes an effect operation from a genericMarker.
-// Uses a typed continuation to avoid closure allocation in Perform.
+// effectMarkerResume recycles the marker before calling the saved continuation.
 func effectMarkerResume[A any](m *genericMarker, v Resumed) Resumed {
 	k := m.k.(func(A) Resumed)
 	releaseMarker(m)
