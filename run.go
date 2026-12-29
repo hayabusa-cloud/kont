@@ -4,9 +4,7 @@
 
 package kont
 
-// identity is the identity continuation for Run.
-// Named generic function produces a static function value per type instantiation,
-// avoiding the heap allocation that anonymous closures incur.
+// identity is the final continuation used by Run and Reset.
 func identity[A any](a A) A { return a }
 
 // Run applies m to the identity continuation and returns its answer.
